@@ -1,8 +1,12 @@
 # Share My Internet — โปรแกรมแชร์อินเตอร์เน็ต LAN/Wi-Fi (Windows ICS Manager)
 
+![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-blue) ![PowerShell](https://img.shields.io/badge/PowerShell-5.1-blueviolet) ![License](https://img.shields.io/badge/license-MIT-green)
+
 โปรแกรมสำหรับแชร์อินเตอร์เน็ตจากการ์ดเครือข่ายหนึ่งตัว (LAN หรือ Wi-Fi ที่มีอินเตอร์เน็ต) ไปยังการ์ดอื่นของเครื่องเดียวกัน
 โดย **เช็คให้ว่าการ์ดไหนมีอินเตอร์เน็ต**, ให้กดเลือกเองว่าจะแชร์ไปที่ไหน, และตั้งค่าได้ว่า
 **หลังรีสตาร์ท Windows ให้กลับมาแชร์แบบเดิมอัตโนมัติ**
+
+![หน้าจอโปรแกรม Share My Internet](docs/screenshot-gui.png)
 
 ทำงานบน Windows 10 / 11 โดยไม่ต้องติดตั้งโปรแกรมเพิ่ม (ใช้ PowerShell ที่มีในตัวเครื่อง + Windows ICS มาตรฐาน)
 
@@ -74,3 +78,9 @@
 1. เปิดโปรแกรม → กด "■ หยุดแชร์ทั้งหมด" และ "ยกเลิกอัตโนมัติ" (ลบ task + ปิดแชร์)
 2. ตั้งการ์ดปลายทางกลับเป็นรับ IP อัตโนมัติ (DHCP) ถ้าจำเป็น
 3. ลบโฟลเดอร์นี้ทิ้งได้เลย (โปรแกรมไม่ติดตั้งอะไรลงระบบนอกจาก Scheduled Task ที่ยกเลิกแล้ว)
+
+---
+
+## License / สัญญาอนุญาต
+
+[MIT](LICENSE) — ใช้งาน แก้ไข และแจกจ่ายได้อย่างเสรี
