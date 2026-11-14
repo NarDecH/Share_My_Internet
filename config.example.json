@@ -2,5 +2,9 @@
   "public": "Wi-Fi",
   "private": ["Ethernet"],
   "autoStart": true,
-  "updatedAt": "2026-11-14 11:07:11"
+  "lang": "th",
+  "ipBackup": {
+    "Ethernet": { "dhcp": true, "ip": "", "prefix": 0, "dns": [] }
+  },
+  "updatedAt": "2026-11-14 13:00:00"
 }

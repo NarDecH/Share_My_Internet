@@ -5,10 +5,14 @@
 .DESCRIPTION
     ตรวจว่าการ์ด LAN/Wi-Fi ตัวไหนมีอินเตอร์เน็ต, ให้เลือกต้นทาง (Public) และปลายทาง (Private)
     และตั้งค่าให้กลับมาแชร์อัตโนมัติหลังรีสตาร์ท Windows ได้
+    v1.0.0: tray icon + เฝ้าระวัง/กู้คืนอัตโนมัติ (self-healing), คืนค่า DHCP ตอนหยุดแชร์,
+    UI ภาษาไทย/อังกฤษสลับได้
 .NOTES
     โหมดการใช้งาน:
     (ไม่มีพารามิเตอร์)  เปิดหน้าจอ GUI (self-elevate เป็น admin)
-    -ApplySaved          โหมดเงียบสำหรับ Scheduled Task: อ่าน config.json แล้ว re-apply
+    -Tray               โหมด tray (ไม่แสดงหน้าต่าง): ใช้ค่าที่บันทึกไว้ + เฝ้าระวัง/กู้คืนต่อเนื่อง
+                        (Scheduled Task ตอน log on รันโหมดนี้)
+    -ApplySaved         โหมดเงียบ: อ่าน config.json แล้ว re-apply ครั้งเดียวแล้วจบ (โหมดเก่า เก็บไว้เพื่อความเข้ากันได้)
     -ConsoleCheck        แสดงสถานะการ์ด/อินเตอร์เน็ต/ICS ในหน้าจอ console (สำหรับตรวจสอบ)
     -TestConfig          ทดสอบบันทึก/อ่าน config.json (ใช้ไฟล์ชั่วคราว)
 #>
@@ -16,7 +20,8 @@ param(
     [switch]$ApplySaved,
     [switch]$ConsoleCheck,
     [switch]$TestConfig,
-    [switch]$LoadFunctionsOnly
+    [switch]$LoadFunctionsOnly,
+    [switch]$Tray
 )
 
 # ------------------------------------------------------------------ paths / constants
@@ -26,9 +31,94 @@ if (-not $script:ScriptDir) { $script:ScriptDir = Split-Path -Parent $MyInvocati
 $script:ConfigPath    = Join-Path $script:ScriptDir 'config.json'
 $script:ApplyLogPath  = Join-Path $script:ScriptDir 'apply.log'
 $script:TaskName      = 'ShareMyInternet-AutoApply'
+$script:Version       = '1.0.0'
+$script:RepoUrl       = 'https://github.com/NarDecH/Share_My_Internet'
 
 $script:IsHeadless = $false
+$script:LogToFile  = $false   # โหมด tray: เขียน log ลงไฟล์เสมอ (ก่อนหน้าต่าง/log box จะถูกสร้าง)
 $script:LogBox     = $null
+
+# ------------------------------------------------------------------ language
+$script:Lang = 'th'
+$script:Strings = @{
+    titleSuffix    = @{ th = 'แชร์อินเตอร์เน็ต LAN/Wi-Fi';                    en = 'LAN/Wi-Fi Internet Sharing' }
+    hint1          = @{ th = "① กด 'รีเฟรช/ตรวจอินเตอร์เน็ต' → ② เลือกการ์ดในตาราง → ③ ตั้งเป็นต้นทาง/ปลายทาง → ④ กดเริ่มแชร์"; en = "① Click 'Refresh / Check internet' → ② Pick an adapter in the table → ③ Set as source/target → ④ Click Start sharing" }
+    hint2          = @{ th = 'ต้นทาง (Public) = การ์ดที่มีอินเตอร์เน็ต 1 การ์ด  |  ปลายทาง (Private) = การ์ดที่จะปล่อยเน็ตให้ (เลือกได้หลายการ์ด)'; en = 'Source (Public) = the single adapter with internet  |  Target (Private) = adapter(s) to share internet to' }
+    colCard        = @{ th = 'การ์ดเครือข่าย';   en = 'Adapter' }
+    colDevice      = @{ th = 'อุปกรณ์';         en = 'Device' }
+    colStatus      = @{ th = 'สถานะ';           en = 'Status' }
+    colIP          = @{ th = 'IP Address';      en = 'IP Address' }
+    colNet         = @{ th = 'อินเตอร์เน็ต';     en = 'Internet' }
+    colRole        = @{ th = 'บทบาทแชร์';       en = 'Sharing role' }
+    stUp           = @{ th = 'เชื่อมต่อแล้ว';     en = 'Connected' }
+    stDisc         = @{ th = 'ไม่ได้เชื่อมต่อ';   en = 'Disconnected' }
+    stDisabled     = @{ th = 'ปิดใช้งาน';        en = 'Disabled' }
+    stNotPresent   = @{ th = 'ไม่มีอุปกรณ์';      en = 'Not present' }
+    netYes         = @{ th = '✔ มี';             en = '✔ Yes' }
+    netNo          = @{ th = '✘ ไม่มี';           en = '✘ No' }
+    netNA          = @{ th = '–';               en = '–' }
+    rolePublic     = @{ th = 'ต้นทาง (Public)';  en = 'Source (Public)' }
+    rolePrivate    = @{ th = 'ปลายทาง (Private)'; en = 'Target (Private)' }
+    roleNone       = @{ th = '–';               en = '–' }
+    btnRefresh     = @{ th = 'รีเฟรช / ตรวจอินเตอร์เน็ต';      en = 'Refresh / Check internet' }
+    btnSetPublic   = @{ th = 'เลือกเป็นต้นทาง (มีเน็ต)';       en = 'Set as source (has internet)' }
+    btnSetPrivate  = @{ th = 'เลือกเป็นปลายทาง (แชร์ให้)';    en = 'Set as target (share to)' }
+    btnClearRole   = @{ th = 'ล้างบทบาทการ์ดนี้';            en = 'Clear this adapter role' }
+    btnStart       = @{ th = '▶ เริ่มแชร์อินเตอร์เน็ต';        en = '▶ Start sharing' }
+    btnStop        = @{ th = '■ หยุดแชร์ทั้งหมด';             en = '■ Stop all sharing' }
+    btnAuto        = @{ th = 'ตั้งค่าให้ทำงานอัตโนมัติหลังรีสตาร์ท'; en = 'Enable auto-restore after reboot' }
+    btnNoAuto      = @{ th = 'ยกเลิกอัตโนมัติ';               en = 'Disable auto-restore' }
+    btnOpenLog     = @{ th = 'เปิดไฟล์ log';                  en = 'Open log file' }
+    btnOpenNcpa    = @{ th = 'เปิด Network Connections';      en = 'Open Network Connections' }
+    btnAbout       = @{ th = 'เกี่ยวกับ / About';              en = 'About' }
+    lblLog         = @{ th = 'บันทึกการทำงาน:';              en = 'Activity log:' }
+    autoOn         = @{ th = 'ทำงานอัตโนมัติหลังรีสตาร์ท: เปิดใช้งาน ✔';  en = 'Auto-restore after reboot: enabled ✔' }
+    autoOff        = @{ th = 'ทำงานอัตโนมัติหลังรีสตาร์ท: ยังไม่เปิดใช้งาน'; en = 'Auto-restore after reboot: not enabled' }
+    savedLabel     = @{ th = 'ค่าที่บันทึกไว้';                en = 'Saved config' }
+    notSet         = @{ th = 'ยังไม่ได้ตั้งค่า';               en = 'not configured' }
+    savedSrc       = @{ th = 'ต้นทาง';                       en = 'Source' }
+    savedTgt       = @{ th = 'ปลายทาง';                      en = 'Targets' }
+    savedNone      = @{ th = '(ไม่มี)';                       en = '(none)' }
+    msgSelectFirst = @{ th = 'กรุณาเลือกการ์ดในตารางก่อน';     en = 'Please select an adapter in the table first' }
+    msgCantBoth    = @{ th = "การ์ด '{0}' ถูกตั้งเป็นต้นทางอยู่ — ต้นทางกับปลายทางต้องเป็นการ์ดคนละตัว"; en = "Adapter '{0}' is already the source — source and target must be different adapters" }
+    msgNoSource    = @{ th = 'ยังไม่ได้เลือกการ์ดต้นทาง (Public)'; en = 'No source (Public) adapter selected' }
+    msgNoTarget    = @{ th = "ยังไม่ได้เลือกการ์ดปลายทาง (Private)`nเลือกการ์ดที่จะปล่อยเน็ตให้ก่อน แล้วกด 'เลือกเป็นปลายทาง'"; en = "No target (Private) adapter selected.`nPick an adapter to share to, then click 'Set as target'" }
+    msgStartOk     = @{ th = "เปิดการแชร์สำเร็จ!`nต้นทาง: {0}`nปลายทาง: {1}`n`nตรวจสอบได้ที่ Control Panel → Network Connections → คลิกขวาที่การ์ด → Properties → แท็บ Sharing"; en = "Sharing enabled!`nSource: {0}`nTargets: {1}`n`nVerify at Control Panel → Network Connections → adapter Properties → Sharing tab" }
+    msgStopConfirm = @{ th = 'หยุดการแชร์อินเตอร์เน็ตทุกการ์ด? (และคืนค่า IP เดิมให้การ์ดปลายทางที่เคยรับ DHCP อัตโนมัติ)'; en = 'Stop sharing on all adapters? (Also restores saved IP settings of target adapters)' }
+    msgAutoConfirm = @{ th = "ตั้งค่าให้แชร์อัตโนมัติหลังรีสตาร์ท Windows?`n`nต้นทาง: {0}`nปลายทาง: {1}`n`nระบบจะ: ① บันทึกค่านี้ ② สร้าง Scheduled Task ตอน log on ③ ตั้งบริการ ICS เปิดอัตโนมัติ ④ เปิดการแชร์ทันที"; en = "Enable auto-restore after Windows reboot?`n`nSource: {0}`nTargets: {1}`n`nThis will: ① Save this config ② Create a logon Scheduled Task ③ Set ICS service to automatic ④ Enable sharing now" }
+    msgAutoOk      = @{ th = "ตั้งค่าให้ทำงานอัตโนมัติหลังรีสตาร์ทสำเร็จ!`n`nครั้งหน้าเปิดเครื่อง ระบบจะเปิดแชร์ตามค่านี้ให้เอง + มีไอคอนที่ tray คอยเฝ้าระวัง`n(ดูผลการทำงานได้ที่ไฟล์ apply.log)"; en = "Auto-restore after reboot enabled!`n`nNext boot: sharing resumes automatically + a tray icon keeps watching.`n(See apply.log for details)" }
+    msgNoAutoNone  = @{ th = 'ยังไม่ได้ตั้งค่าให้ทำงานอัตโนมัติอยู่แล้ว'; en = 'Auto-restore is not enabled yet' }
+    msgNoAutoConfirm = @{ th = "ยกเลิกการทำงานอัตโนมัติหลังรีสตาร์ท?`n(การแชร์ที่เปิดอยู่จะยังไม่ถูกปิด)"; en = "Disable auto-restore after reboot?`n(Active sharing will NOT be stopped)" }
+    msgNoAutoOk    = @{ th = 'ยกเลิกการทำงานอัตโนมัติหลังรีสตาร์ทแล้ว ✔'; en = 'Auto-restore disabled ✔' }
+    msgOpenFail    = @{ th = "เปิดไม่สำเร็จ:`n{0}"; en = "Failed to open:`n{0}" }
+    msgUacCancel   = @{ th = 'ยกเลิกการขอสิทธิ์ admin — โปรแกรมต้องรันแบบ administrator จึงจะตั้งค่าการแชร์ได้'; en = 'UAC cancelled — this program must run as administrator to configure sharing.' }
+    msgCrash       = @{ th = "โปรแกรมเกิดข้อผิดพลาด:`n{0}`n`nบันทึกรายละเอียดไว้ที่ไฟล์ gui-crash.log"; en = "Unexpected error:`n{0}`n`nDetails saved to gui-crash.log" }
+    aboutBody      = @{ th = "Share My Internet v{0}`nโปรแกรมแชร์อินเตอร์เน็ตระหว่างการ์ดเครือข่าย (Windows ICS)`n`nGitHub: github.com/NarDecH/Share_My_Internet`nLicense: MIT"; en = "Share My Internet v{0}`nShare internet between network adapters (Windows ICS)`n`nGitHub: github.com/NarDecH/Share_My_Internet`nLicense: MIT" }
+    trayOpen       = @{ th = 'เปิดหน้าต่างหลัก';               en = 'Open main window' }
+    trayStart      = @{ th = 'เริ่มแชร์ตามค่าที่บันทึกไว้';      en = 'Start sharing (saved config)' }
+    trayStop       = @{ th = 'หยุดแชร์ทั้งหมด';                en = 'Stop all sharing' }
+    trayExit       = @{ th = 'ออกจากโปรแกรม';                en = 'Exit' }
+    trayOn         = @{ th = 'กำลังแชร์';                     en = 'Sharing' }
+    trayOff        = @{ th = 'ไม่ได้แชร์';                    en = 'Not sharing' }
+    balloonHideTitle  = @{ th = 'ยังทำงานอยู่';                en = 'Still running' }
+    balloonHide       = @{ th = 'โปรแกรมถูกย่อไปที่ tray และจะคอยเฝ้าระวัง/กู้คืนการแชร์ให้อัตโนมัติ — คลิกขวาที่ไอคอนเพื่อออกจากโปรแกรม'; en = 'Minimized to tray — still watching and auto-restoring sharing. Right-click the icon to exit.' }
+    balloonReappliedTitle = @{ th = 'กู้คืนการแชร์แล้ว ✔';       en = 'Sharing restored ✔' }
+    balloonReapplied  = @{ th = 'ตรวจพบการเปลี่ยนแปลงเครือข่าย — เปิดแชร์ตามค่าที่บันทึกไว้ให้เรียบร้อย'; en = 'Network change detected — sharing re-applied from saved config.' }
+    watchReapply   = @{ th = 'ตรวจพบการเปลี่ยนแปลง — กู้คืนการแชร์ตามค่าที่บันทึกไว้'; en = 'Change detected — re-applying saved sharing config' }
+    applyFailTitle = @{ th = 'เปิดการแชร์ไม่สำเร็จ';            en = 'Failed to enable sharing' }
+    stopFailTitle  = @{ th = 'หยุดการแชร์ไม่สำเร็จ';           en = 'Failed to stop sharing' }
+    autoFailTitle  = @{ th = 'ตั้งค่าอัตโนมัติไม่สำเร็จ';        en = 'Failed to set up auto-restore' }
+    noAutoFailTitle = @{ th = 'ยกเลิกอัตโนมัติไม่สำเร็จ';        en = 'Failed to disable auto-restore' }
+}
+
+function L {
+    param([string]$Key)
+    $entry = $script:Strings[$Key]
+    if (-not $entry) { return $Key }
+    $val = $entry[$script:Lang]
+    if (-not $val) { $val = $entry['th'] }
+    return $val
+}
 
 # ------------------------------------------------------------------ logging
 function Add-FileLogLine {
@@ -47,9 +137,14 @@ function Write-Log {
         [ValidateSet('INFO', 'OK', 'WARN', 'ERROR')][string]$Level = 'INFO'
     )
     $line = "[{0}] [{1}] {2}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Level, $Message
-    if ($script:IsHeadless) {
+    if ($script:IsHeadless -or $script:LogToFile) {
         Add-FileLogLine -Line $line
         Write-Host $line
+        if ($script:LogBox) {
+            $null = $script:LogBox.AppendText($line + [Environment]::NewLine)
+            $script:LogBox.SelectionStart = $script:LogBox.TextLength
+            $script:LogBox.ScrollToCaret()
+        }
     }
     elseif ($script:LogBox) {
         $null = $script:LogBox.AppendText($line + [Environment]::NewLine)
@@ -62,22 +157,74 @@ function Write-Log {
     }
 }
 
+# ------------------------------------------------------------------ helpers
+function Test-Elevated {
+    $identity  = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+$script:JsonEsc = { param($s) ([string]$s) -replace '\\', '\\' -replace '"', '\"' }
+
+# mini JSON serializer สำหรับโครงสร้าง hashtable ที่โปรแกรมนี้ใช้ (hashtable / bool / int / string / string[])
+function ConvertTo-SmiJson {
+    param($Value)
+    if ($Value -is [System.Collections.IDictionary]) {
+        $parts = @()
+        foreach ($k in $Value.Keys) {
+            $parts += ('"{0}": {1}' -f (& $script:JsonEsc ([string]$k)), (ConvertTo-SmiJson $Value[$k]))
+        }
+        return '{' + ($parts -join ', ') + '}'
+    }
+    if ($Value -is [bool]) { return $(if ($Value) { 'true' } else { 'false' }) }
+    if ($Value -is [int] -or $Value -is [long]) { return [string]$Value }
+    if ($Value -is [System.Collections.IEnumerable] -and -not ($Value -is [string])) {
+        $items = @()
+        foreach ($v in $Value) { $items += (ConvertTo-SmiJson $v) }
+        return '[' + ($items -join ', ') + ']'
+    }
+    return '"' + (& $script:JsonEsc ([string]$Value)) + '"'
+}
+
+function ConvertTo-Hashtable {
+    param($Obj)
+    if ($null -eq $Obj) { return $Obj }
+    if ($Obj -is [System.Collections.IDictionary]) {
+        $h = @{}
+        foreach ($k in $Obj.Keys) { $h[$k] = ConvertTo-Hashtable $Obj[$k] }
+        return $h
+    }
+    if ($Obj -is [PSCustomObject]) {
+        $h = @{}
+        foreach ($p in $Obj.PSObject.Properties) { $h[$p.Name] = ConvertTo-Hashtable $p.Value }
+        return $h
+    }
+    if ($Obj -is [System.Collections.IEnumerable] -and -not ($Obj -is [string])) {
+        return @($Obj | ForEach-Object { ConvertTo-Hashtable $_ })
+    }
+    return $Obj
+}
+
 # ------------------------------------------------------------------ config
 function Save-Config {
-    param([string]$PublicAdapter, [string[]]$PrivateAdapters, [bool]$AutoStart)
-    $esc = { param($s) $s -replace '\\', '\\' -replace '"', '\"' }
+    param(
+        [string]$PublicAdapter,
+        [string[]]$PrivateAdapters,
+        [bool]$AutoStart,
+        [string]$Lang,
+        $IpBackup
+    )
+    $old = Read-Config
+    if (-not $Lang) { $Lang = if ($old -and $old.lang) { [string]$old.lang } else { $script:Lang } }
+    if (-not $IpBackup) { $IpBackup = if ($old -and $old.ipBackup) { $old.ipBackup } else { @{} } }
+    $ipb = ConvertTo-Hashtable $IpBackup
+
+    $esc = $script:JsonEsc
     $privParts = @($PrivateAdapters | Where-Object { $_ }) | ForEach-Object { '"' + (& $esc $_) + '"' }
     $privJson  = $privParts -join ', '
     $auto      = if ($AutoStart) { 'true' } else { 'false' }
     $stamp     = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
-    $json = @"
-{
-  "public": "$(& $esc $PublicAdapter)",
-  "private": [$privJson],
-  "autoStart": $auto,
-  "updatedAt": "$stamp"
-}
-"@
+    $json = "{`n  `"public`": `"$(& $esc $PublicAdapter)`",`n  `"private`": [$privJson],`n  `"autoStart`": $auto,`n  `"lang`": `"$(& $esc $Lang)`",`n  `"ipBackup`": $(ConvertTo-SmiJson $ipb),`n  `"updatedAt`": `"$stamp`"`n}"
     Set-Content -Path $script:ConfigPath -Value $json -Encoding UTF8
 }
 
@@ -85,7 +232,17 @@ function Read-Config {
     if (-not (Test-Path $script:ConfigPath)) { return $null }
     try {
         $cfg = Get-Content $script:ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($cfg) { $cfg.private = @($cfg.private | Where-Object { $_ }) }
+        if ($cfg) {
+            # รองรับ config รูปแบบเก่า (ไม่มี key ใหม่) — ใช้ Add-Member แทนการ assign ตรง ๆ
+            $priv = @($cfg.private | Where-Object { $_ })
+            $cfg | Add-Member -NotePropertyName private -NotePropertyValue $priv -Force
+            $ipb = @{}
+            if ($cfg.PSObject.Properties['ipBackup'] -and $cfg.ipBackup) { $ipb = ConvertTo-Hashtable $cfg.ipBackup }
+            $cfg | Add-Member -NotePropertyName ipBackup -NotePropertyValue $ipb -Force
+            if (-not ($cfg.PSObject.Properties['lang'])) {
+                $cfg | Add-Member -NotePropertyName lang -NotePropertyValue 'th' -Force
+            }
+        }
         return $cfg
     } catch {
         Write-Log ("อ่าน config.json ไม่สำเร็จ: " + $_.Exception.Message) 'WARN'
@@ -94,8 +251,6 @@ function Read-Config {
 }
 
 # ------------------------------------------------------------------ network detection
-# ตรวจว่าการ์ดไหนมีอินเตอร์เน็ต จาก Network Connection Profile (ข้อมูลเดียวกับ Network List Manager)
-# IPv4Connectivity/IPv6Connectivity: Disconnected / NoTraffic / Subnet / LocalNetwork / Internet
 function Get-InternetMap {
     $map = @{}
     try {
@@ -136,16 +291,33 @@ function Get-AdapterInventory {
 function Convert-StatusText {
     param([string]$Status)
     switch ($Status) {
-        'Up'           { return 'เชื่อมต่อแล้ว' }
-        'Disconnected' { return 'ไม่ได้เชื่อมต่อ' }
-        'Disabled'     { return 'ปิดใช้งาน' }
-        'Not Present'  { return 'ไม่มีอุปกรณ์' }
+        'Up'           { return (L 'stUp') }
+        'Disconnected' { return (L 'stDisc') }
+        'Disabled'     { return (L 'stDisabled') }
+        'Not Present'  { return (L 'stNotPresent') }
         default        { return $Status }
     }
 }
 
+# จำสถานะ IP ของการ์ดก่อนเปิดแชร์ เพื่อคืนค่าตอนหยุดแชร์
+function Get-AdapterIpSnapshot {
+    param([string]$AdapterName)
+    $snap = @{ dhcp = $true; ip = ''; prefix = 0; dns = @() }
+    try {
+        $ifi = Get-NetIPInterface -InterfaceAlias $AdapterName -AddressFamily IPv4 -ErrorAction Stop | Select-Object -First 1
+        $snap.dhcp = ($ifi.Dhcp -eq 'Enabled')
+        $ipa = Get-NetIPAddress -InterfaceAlias $AdapterName -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+               Where-Object { $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -ne '127.0.0.1' } | Select-Object -First 1
+        if ($ipa) { $snap.ip = [string]$ipa.IPAddress; $snap.prefix = [int]$ipa.PrefixLength }
+        $dns = @(Get-DnsClientServerAddress -InterfaceAlias $AdapterName -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty ServerAddresses)
+        $snap.dns = $dns
+    } catch { }
+    return $snap
+}
+
 # ------------------------------------------------------------------ ICS (Internet Connection Sharing)
 function Get-IcsStateMap {
+    param([switch]$Quiet)
     $map = @{}
     try {
         $mgr = New-Object -ComObject HNetCfg.HNetShare
@@ -158,7 +330,7 @@ function Get-IcsStateMap {
                 Device  = $props.DeviceName
             }
         }
-        if ($map.Count -eq 0) {
+        if (($map.Count -eq 0) -and (-not $Quiet)) {
             Write-Log 'ICS: ไม่พบ connection ใดเลย — ถ้ารันอยู่แบบไม่ใช่ admin ให้ลองรันแบบ admin (ตัวโปรแกรมหลักจะขอสิทธิ์ admin เองอัตโนมัติ)' 'WARN'
         }
     } catch {
@@ -218,7 +390,6 @@ function Invoke-ApplySharing {
     foreach ($p in $PrivateAdapters) { if ($p -and $p -ne $PublicAdapter) { $desired[$p] = 1 } }
     if ($desired.Count -eq 0) { throw 'ยังไม่ได้ระบุการ์ดต้นทาง/ปลายทาง' }
 
-    # การ์ดที่ถูกสั่งแต่ไม่พบในระบบ
     $pairs = Get-IcsPairs
     $existingNames = @($pairs | ForEach-Object { $_.Name })
     $missing = @($desired.Keys | Where-Object { $existingNames -notcontains $_ })
@@ -318,6 +489,60 @@ function Invoke-DisableAllSharing {
     return $count
 }
 
+# คืนค่า IP เดิมของการ์ดปลายทางหลังหยุดแชร์ (จาก ipBackup ที่จำไว้ หรือ heuristic)
+function Restore-PrivateAdapterIp {
+    param([string[]]$AdapterNames)
+    $cfg = Read-Config
+    foreach ($n in ($AdapterNames | Where-Object { $_ })) {
+        $snap = $null
+        if ($cfg -and $cfg.ipBackup -and $cfg.ipBackup.$n) { $snap = $cfg.ipBackup.$n }
+        if (-not $snap) {
+            # heuristic: ถ้าตอนนี้เป็น static 192.168.137.1 แสดงว่า ICS ตั้งให้ → เดิมน่าจะเป็น DHCP
+            $ifi = Get-NetIPInterface -InterfaceAlias $n -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1
+            $ipa = Get-NetIPAddress -InterfaceAlias $n -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+                   Where-Object { $_.IPAddress -like '192.168.137.*' } | Select-Object -First 1
+            if ($ifi -and ($ifi.Dhcp -ne 'Enabled') -and $ipa) { $snap = @{ dhcp = $true } }
+        }
+        if (-not $snap) {
+            Write-Log "ไม่มีข้อมูลค่า IP เดิมของ '$n' — ข้ามการคืนค่า" 'WARN'
+            continue
+        }
+        try {
+            Get-NetIPAddress -InterfaceAlias $n -IPAddress '192.168.137.1' -ErrorAction SilentlyContinue |
+                Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue
+            if ([bool]$snap.dhcp) {
+                Set-NetIPInterface -InterfaceAlias $n -AddressFamily IPv4 -Dhcp Enabled -ErrorAction Stop
+                Set-DnsClientServerAddress -InterfaceAlias $n -ResetServerAddresses -ErrorAction SilentlyContinue
+                Write-Log ("คืนค่า DHCP (รับ IP อัตโนมัติ) ให้ '" + $n + "' แล้ว") 'OK'
+            } elseif ($snap.ip) {
+                Set-NetIPAddress -InterfaceAlias $n -IPAddress ([string]$snap.ip) -PrefixLength ([int]$snap.prefix) -ErrorAction Stop
+                if (@($snap.dns).Count -gt 0) {
+                    Set-DnsClientServerAddress -InterfaceAlias $n -ServerAddresses @($snap.dns) -ErrorAction SilentlyContinue
+                } else {
+                    Set-DnsClientServerAddress -InterfaceAlias $n -ResetServerAddresses -ErrorAction SilentlyContinue
+                }
+                Write-Log ("คืนค่า IP เดิม {0}/{1} ให้ '{2}' แล้ว" -f $snap.ip, $snap.prefix, $n) 'OK'
+            }
+        } catch {
+            Write-Log ("คืนค่า IP ของ '" + $n + "' ไม่สำเร็จ: " + $_.Exception.Message) 'ERROR'
+        }
+    }
+}
+
+# หยุดแชร์ทุกการ์ด + คืนค่า IP ให้การ์ดปลายทาง
+function Invoke-StopSharingAndRestore {
+    $state = Get-IcsStateMap -Quiet
+    $privNow = @()
+    foreach ($k in $state.Keys) {
+        if ($state[$k].Enabled -and ($state[$k].Type -eq 1)) { $privNow += $k }
+    }
+    $null = Invoke-DisableAllSharing
+    $targets = @($privNow)
+    $cfg = Read-Config
+    if ($cfg) { $targets = @($targets + @($cfg.private) | Where-Object { $_ } | Select-Object -Unique) }
+    Restore-PrivateAdapterIp -AdapterNames $targets
+}
+
 # ------------------------------------------------------------------ scheduled task (auto-start after reboot)
 function Test-AutoTask {
     return ($null -ne (Get-ScheduledTask -TaskName $script:TaskName -ErrorAction SilentlyContinue))
@@ -327,11 +552,13 @@ function Register-AutoTask {
     $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $user  = "$env:USERDOMAIN\$env:USERNAME"
     $action    = New-ScheduledTaskAction -Execute $psExe `
-                 -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -ApplySaved' -f $script:ScriptPath)
+                 -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -Tray' -f $script:ScriptPath)
     $trigger   = New-ScheduledTaskTrigger -AtLogOn -User $user
     $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
     $settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-                 -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 15) -MultipleInstances IgnoreNew
+                 -StartWhenAvailable -MultipleInstances IgnoreNew `
+                 -ExecutionTimeLimit (New-TimeSpan -Seconds 0) `
+                 -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
     Register-ScheduledTask -TaskName $script:TaskName -Action $action -Trigger $trigger `
                            -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
 }
@@ -354,7 +581,6 @@ function Start-HeadlessApply {
     }
     $priv = @($cfg.private | Where-Object { $_ })
 
-    # รอให้เครือข่ายพร้อมหลังบูตเครื่อง (สูงสุด ~150 วินาที)
     $deadline = (Get-Date).AddSeconds(150)
     $attempt  = 0
     while ((Get-Date) -lt $deadline) {
@@ -386,7 +612,7 @@ function Start-HeadlessApply {
 
 # ------------------------------------------------------------------ console check mode (-ConsoleCheck)
 function Show-ConsoleCheck {
-    Write-Host '=== Share My Internet — Console Check ==='
+    Write-Host ('=== Share My Internet v{0} — Console Check ===' -f $script:Version)
     Write-Host ''
 
     $rows = Get-AdapterInventory
@@ -413,7 +639,7 @@ function Show-ConsoleCheck {
     }
     $cfg = Read-Config
     if ($cfg) {
-        Write-Host ("config.json: public='{0}', private=[{1}], autoStart={2}" -f $cfg.public, ($cfg.private -join ', '), $cfg.autoStart)
+        Write-Host ("config.json: public='{0}', private=[{1}], autoStart={2}, lang={3}" -f $cfg.public, ($cfg.private -join ', '), $cfg.autoStart, $cfg.lang)
     } else {
         Write-Host 'config.json: ยังไม่มีไฟล์'
     }
@@ -425,10 +651,13 @@ function Show-ConsoleCheck {
 function Start-ConfigTest {
     $script:ConfigPath = Join-Path $env:TEMP 'smi-test-config.json'
     try {
-        Save-Config -PublicAdapter 'Wi-Fi "test" \x' -PrivateAdapters @('Ethernet 2', 'LAN-ทดสอบ') -AutoStart $true
+        $backup = @{ 'Ethernet 2' = @{ dhcp = $true; ip = ''; prefix = 0; dns = @() } }
+        Save-Config -PublicAdapter 'Wi-Fi "test" \x' -PrivateAdapters @('Ethernet 2', 'LAN-ทดสอบ') -AutoStart $true -Lang 'en' -IpBackup $backup
         $cfg = Read-Config
-        Write-Host ("saved:   public='{0}', private=[{1}], autoStart={2}" -f $cfg.public, ($cfg.private -join ', '), $cfg.autoStart)
-        $ok = ($cfg.public -eq 'Wi-Fi "test" \x') -and ($cfg.private.Count -eq 2) -and ($cfg.autoStart -eq $true)
+        Write-Host ("saved:   public='{0}', private=[{1}], autoStart={2}, lang={3}" -f $cfg.public, ($cfg.private -join ', '), $cfg.autoStart, $cfg.lang)
+        Write-Host ("saved:   ipBackup['Ethernet 2'].dhcp={0}" -f $cfg.ipBackup.'Ethernet 2'.dhcp)
+        $ok = ($cfg.public -eq 'Wi-Fi "test" \x') -and ($cfg.private.Count -eq 2) -and ($cfg.autoStart -eq $true) -and
+              ($cfg.lang -eq 'en') -and ($cfg.ipBackup.'Ethernet 2'.dhcp -eq $true)
         Write-Host ($(if ($ok) { 'RESULT: PASS' } else { 'RESULT: FAIL' }))
         return $ok
     } finally {
@@ -436,8 +665,104 @@ function Start-ConfigTest {
     }
 }
 
-# ================================================================== GUI MODE
+# ------------------------------------------------------------------ icons (วาดเอง ไม่ใช้ไฟล์ภายนอก)
+function New-StateIcon {
+    param([bool]$Active, [int]$Size = 32)
+    $bmp = New-Object System.Drawing.Bitmap($Size, $Size)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $fill = if ($Active) { [System.Drawing.Color]::FromArgb(39, 174, 96) } else { [System.Drawing.Color]::FromArgb(192, 57, 43) }
+    $brush = New-Object System.Drawing.SolidBrush($fill)
+    $g.FillEllipse($brush, 2, 2, ($Size - 5), ($Size - 5))
+    $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::White, 3)
+    $pen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
+    $pen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
+    $s = $Size
+    if ($Active) {
+        $g.DrawLine($pen, [int]($s * 0.26), [int]($s * 0.52), [int]($s * 0.44), [int]($s * 0.70))
+        $g.DrawLine($pen, [int]($s * 0.44), [int]($s * 0.70), [int]($s * 0.74), [int]($s * 0.34))
+    } else {
+        $g.DrawLine($pen, [int]($s * 0.30), [int]($s * 0.30), [int]($s * 0.70), [int]($s * 0.70))
+        $g.DrawLine($pen, [int]($s * 0.70), [int]($s * 0.30), [int]($s * 0.30), [int]($s * 0.70))
+    }
+    $pen.Dispose()
+    $brush.Dispose()
+    $g.Dispose()
+    $hicon = $bmp.GetHicon()
+    $bmp.Dispose()
+    return [System.Drawing.Icon]::FromHandle($hicon)
+}
+
+function New-AppIco {
+    param([string]$Path, [int]$Size = 32)
+    $bmp = New-Object System.Drawing.Bitmap($Size, $Size)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $brush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(39, 174, 96))
+    $g.FillEllipse($brush, 2, 2, ($Size - 5), ($Size - 5))
+    $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::White, 4)
+    $pen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
+    $pen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
+    $s = $Size
+    $g.DrawLine($pen, [int]($s * 0.22), [int]($s * 0.52), [int]($s * 0.42), [int]($s * 0.70))
+    $g.DrawLine($pen, [int]($s * 0.42), [int]($s * 0.70), [int]($s * 0.78), [int]($s * 0.32))
+    $g.DrawLine($pen, [int]($s * 0.62), [int]($s * 0.32), [int]($s * 0.78), [int]($s * 0.32))
+    $g.DrawLine($pen, [int]($s * 0.78), [int]($s * 0.32), [int]($s * 0.78), [int]($s * 0.48))
+    $pen.Dispose()
+    $brush.Dispose()
+    $g.Dispose()
+
+    # เขียนไฟล์ .ico รูปแบบ BMP มาตรฐาน (BITMAPINFOHEADER + XOR BGRA + AND mask)
+    # — รองรับทุกที่ ทั้ง Explorer และ System.Drawing.Icon (รูปแบบฝัง PNG จะอ่านไม่ได้บางที่)
+    $rect = New-Object System.Drawing.Rectangle(0, 0, $Size, $Size)
+    $lockData = $bmp.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $topDown = New-Object byte[] ($Size * $Size * 4)
+    [System.Runtime.InteropServices.Marshal]::Copy($lockData.Scan0, $topDown, 0, $topDown.Length)
+    $bmp.UnlockBits($lockData)
+
+    # ICO ต้องการ pixel เรียง bottom-up
+    $rowBytes = $Size * 4
+    $xor = New-Object byte[] ($Size * $Size * 4)
+    for ($row = 0; $row -lt $Size; $row++) {
+        [Array]::Copy($topDown, ($row * $rowBytes), $xor, (($Size - 1 - $row) * $rowBytes), $rowBytes)
+    }
+    $andMask = New-Object byte[] ($Size * $rowBytes / 4)   # 1 bit/pixel — สำหรับ 32px = 128 bytes
+    $imgDataLen = 40 + $xor.Length + $andMask.Length
+
+    $fs = [System.IO.File]::Create($Path)
+    $bw = New-Object System.IO.BinaryWriter($fs)
+    $bw.Write([uint16]0)          # reserved
+    $bw.Write([uint16]1)          # type = icon
+    $bw.Write([uint16]1)          # image count
+    $bw.Write([byte]$Size)        # width
+    $bw.Write([byte]$Size)        # height
+    $bw.Write([byte]0)            # color count
+    $bw.Write([byte]0)            # reserved
+    $bw.Write([uint16]1)          # planes
+    $bw.Write([uint16]32)         # bit count
+    $bw.Write([uint32]$imgDataLen)
+    $bw.Write([uint32]22)         # offset = 6 + 16
+    # BITMAPINFOHEADER
+    $bw.Write([uint32]40)         # biSize
+    $bw.Write([int32]$Size)       # biWidth
+    $bw.Write([int32]($Size * 2)) # biHeight (XOR + mask)
+    $bw.Write([uint16]1)          # biPlanes
+    $bw.Write([uint16]32)         # biBitCount
+    $bw.Write([uint32]0)          # biCompression = BI_RGB
+    $bw.Write([uint32]$xor.Length)  # biSizeImage
+    $bw.Write([int32]0); $bw.Write([int32]0); $bw.Write([uint32]0); $bw.Write([uint32]0)
+    $bw.Write($xor)
+    $bw.Write($andMask)
+    $bw.Close()
+    $fs.Close()
+    $bmp.Dispose()
+}
+
+# ================================================================== GUI
 function Show-Gui {
+    param([switch]$TrayOnly)
+    if ($TrayOnly) { $script:LogToFile = $true }
+
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
     try {
@@ -447,8 +772,7 @@ function Show-Gui {
     [System.Windows.Forms.Application]::EnableVisualStyles()
 
     $script:Form = New-Object System.Windows.Forms.Form
-    $script:Form.Text            = 'Share My Internet — แชร์อินเตอร์เน็ต LAN/Wi-Fi'
-    $script:Form.Size            = New-Object System.Drawing.Size(880, 660)
+    $script:Form.Size            = New-Object System.Drawing.Size(880, 700)
     $script:Form.MinimumSize     = $script:Form.Size
     $script:Form.StartPosition   = 'CenterScreen'
     $script:Form.FormBorderStyle = 'FixedDialog'
@@ -456,26 +780,29 @@ function Show-Gui {
     $script:Form.Font            = New-Object System.Drawing.Font('Segoe UI', 9)
 
     # --- state
-    $script:SelPublic  = $null
-    $script:SelPrivate = New-Object 'System.Collections.Generic.List[string]'
-    $script:AdapterRows = @{}
+    $script:SelPublic    = $null
+    $script:SelPrivate   = New-Object 'System.Collections.Generic.List[string]'
+    $script:AdapterRows  = @{}
+    $script:ReallyExit   = $false
+    $script:HideHintShown = $false
+    $script:WatcherBusy  = $false
+    $script:LastTrayActive = $null
 
     # --- hint
     $lblHint = New-Object System.Windows.Forms.Label
     $lblHint.Location = New-Object System.Drawing.Point(12, 10)
     $lblHint.Size     = New-Object System.Drawing.Size(840, 36)
-    $lblHint.Text     = "① กด 'รีเฟรช/ตรวจอินเตอร์เน็ต'  →  ② เลือกการ์ดในตาราง  →  ③ ตั้งเป็นต้นทาง/ปลายทาง  →  ④ กดเริ่มแชร์`nต้นทาง (Public) = การ์ดที่มีอินเตอร์เน็ต 1 การ์ด  |  ปลายทาง (Private) = การ์ดที่จะปล่อยเน็ตให้ (เลือกได้หลายการ์ด)"
     $script:Form.Controls.Add($lblHint)
 
     # --- adapter list
     $script:ListView = New-Object System.Windows.Forms.ListView
-    $script:ListView.View         = 'Details'
+    $script:ListView.View          = 'Details'
     $script:ListView.FullRowSelect = $true
-    $script:ListView.MultiSelect  = $false
+    $script:ListView.MultiSelect   = $false
     $script:ListView.HideSelection = $false
-    $script:ListView.Location     = New-Object System.Drawing.Point(12, 52)
-    $script:ListView.Size         = New-Object System.Drawing.Size(840, 292)
-    $script:ListView.Anchor       = 'Top,Bottom,Left,Right'
+    $script:ListView.Location      = New-Object System.Drawing.Point(12, 52)
+    $script:ListView.Size          = New-Object System.Drawing.Size(840, 292)
+    $script:ListView.Anchor        = 'Top,Bottom,Left,Right'
     [void]$script:ListView.Columns.Add('การ์ดเครือข่าย', 130)
     [void]$script:ListView.Columns.Add('อุปกรณ์', 230)
     [void]$script:ListView.Columns.Add('สถานะ', 105)
@@ -484,7 +811,6 @@ function Show-Gui {
     [void]$script:ListView.Columns.Add('บทบาทแชร์', 140)
     $script:Form.Controls.Add($script:ListView)
 
-    # --- buttons
     function New-Button {
         param([string]$Text, [int]$Width)
         $b = New-Object System.Windows.Forms.Button
@@ -500,10 +826,10 @@ function Show-Gui {
     $flow1.Anchor   = 'Top,Left,Right'
     $flow1.WrapContents = $false
 
-    $btnRefresh    = New-Button -Text 'รีเฟรช / ตรวจอินเตอร์เน็ต' -Width 185
-    $btnSetPublic  = New-Button -Text 'เลือกเป็นต้นทาง (มีเน็ต)'  -Width 175
-    $btnSetPrivate = New-Button -Text 'เลือกเป็นปลายทาง (แชร์ให้)' -Width 180
-    $btnClearRole  = New-Button -Text 'ล้างบทบาทการ์ดนี้'        -Width 150
+    $btnRefresh    = New-Button -Text '' -Width 185
+    $btnSetPublic  = New-Button -Text '' -Width 175
+    $btnSetPrivate = New-Button -Text '' -Width 180
+    $btnClearRole  = New-Button -Text '' -Width 150
     [void]$flow1.Controls.Add($btnRefresh)
     [void]$flow1.Controls.Add($btnSetPublic)
     [void]$flow1.Controls.Add($btnSetPrivate)
@@ -516,30 +842,45 @@ function Show-Gui {
     $flow2.Anchor   = 'Top,Left,Right'
     $flow2.WrapContents = $false
 
-    $btnStart   = New-Button -Text '▶ เริ่มแชร์อินเตอร์เน็ต' -Width 190
-    $btnStop    = New-Button -Text '■ หยุดแชร์ทั้งหมด'      -Width 165
-    $btnAuto    = New-Button -Text 'ตั้งค่าให้ทำงานอัตโนมัติหลังรีสตาร์ท' -Width 255
-    $btnNoAuto  = New-Button -Text 'ยกเลิกอัตโนมัติ'        -Width 130
+    $btnStart   = New-Button -Text '' -Width 190
+    $btnStop    = New-Button -Text '' -Width 165
+    $btnAuto    = New-Button -Text '' -Width 255
+    $btnNoAuto  = New-Button -Text '' -Width 130
     [void]$flow2.Controls.Add($btnStart)
     [void]$flow2.Controls.Add($btnStop)
     [void]$flow2.Controls.Add($btnAuto)
     [void]$flow2.Controls.Add($btnNoAuto)
     $script:Form.Controls.Add($flow2)
 
-    $script:AllButtons = @($btnRefresh, $btnSetPublic, $btnSetPrivate, $btnClearRole, $btnStart, $btnStop, $btnAuto, $btnNoAuto)
+    $flow3 = New-Object System.Windows.Forms.FlowLayoutPanel
+    $flow3.Location = New-Object System.Drawing.Point(12, 444)
+    $flow3.Size     = New-Object System.Drawing.Size(840, 42)
+    $flow3.Anchor   = 'Top,Left,Right'
+    $flow3.WrapContents = $false
+
+    $btnOpenLog  = New-Button -Text '' -Width 170
+    $btnOpenNcpa = New-Button -Text '' -Width 210
+    $btnAbout    = New-Button -Text '' -Width 160
+    $btnLang     = New-Button -Text '🌐 TH / EN' -Width 110
+    [void]$flow3.Controls.Add($btnOpenLog)
+    [void]$flow3.Controls.Add($btnOpenNcpa)
+    [void]$flow3.Controls.Add($btnAbout)
+    [void]$flow3.Controls.Add($btnLang)
+    $script:Form.Controls.Add($flow3)
+
+    $script:AllButtons = @($btnRefresh, $btnSetPublic, $btnSetPrivate, $btnClearRole, $btnStart, $btnStop, $btnAuto, $btnNoAuto, $btnOpenLog, $btnOpenNcpa, $btnAbout, $btnLang)
 
     # --- status line
     $script:StatusLabel = New-Object System.Windows.Forms.Label
-    $script:StatusLabel.Location = New-Object System.Drawing.Point(12, 446)
+    $script:StatusLabel.Location = New-Object System.Drawing.Point(12, 494)
     $script:StatusLabel.Size     = New-Object System.Drawing.Size(840, 24)
     $script:StatusLabel.Anchor   = 'Top,Left,Right'
     $script:Form.Controls.Add($script:StatusLabel)
 
     # --- log box
     $lblLog = New-Object System.Windows.Forms.Label
-    $lblLog.Location = New-Object System.Drawing.Point(12, 474)
+    $lblLog.Location = New-Object System.Drawing.Point(12, 522)
     $lblLog.Size     = New-Object System.Drawing.Size(840, 18)
-    $lblLog.Text     = 'บันทึกการทำงาน:'
     $lblLog.Anchor   = 'Bottom,Left,Right'
     $script:Form.Controls.Add($lblLog)
 
@@ -548,8 +889,8 @@ function Show-Gui {
     $script:LogBox.ReadOnly   = $true
     $script:LogBox.ScrollBars = 'Vertical'
     $script:LogBox.WordWrap   = $false
-    $script:LogBox.Location   = New-Object System.Drawing.Point(12, 494)
-    $script:LogBox.Size       = New-Object System.Drawing.Size(840, 120)
+    $script:LogBox.Location   = New-Object System.Drawing.Point(12, 542)
+    $script:LogBox.Size       = New-Object System.Drawing.Size(840, 112)
     $script:LogBox.Anchor     = 'Top,Bottom,Left,Right'
     $script:LogBox.Font       = New-Object System.Drawing.Font('Consolas', 9)
     $script:Form.Controls.Add($script:LogBox)
@@ -567,30 +908,50 @@ function Show-Gui {
         param([bool]$Busy)
         $script:AllButtons | ForEach-Object { $_.Enabled = -not $Busy }
         $script:Form.Cursor = if ($Busy) { 'WaitCursor' } else { 'Default' }
+        $script:WatcherBusy = $Busy
+    }
+    function Show-Balloon {
+        param([string]$Title, [string]$Text)
+        try {
+            $script:TrayIcon.BalloonTipTitle = $Title
+            $script:TrayIcon.BalloonTipText = $Text
+            $script:TrayIcon.ShowBalloonTip(4000)
+        } catch { }
+    }
+    function Hide-To-Tray {
+        $script:Form.WindowState = 'Minimized'
+        $script:Form.ShowInTaskbar = $false
+        $script:Form.Opacity = 0
+    }
+    function Open-MainWindow {
+        $script:Form.Opacity = 1
+        $script:Form.ShowInTaskbar = $true
+        $script:Form.WindowState = 'Normal'
+        $script:Form.Activate()
     }
     function Update-RoleColumn {
         foreach ($it in $script:ListView.Items) {
             $n = $it.Text
-            $role = '–'
-            if ($script:SelPublic -eq $n) { $role = 'ต้นทาง (Public)' }
-            elseif ($script:SelPrivate.Contains($n)) { $role = 'ปลายทาง (Private)' }
+            $role = L 'roleNone'
+            if ($script:SelPublic -eq $n) { $role = L 'rolePublic' }
+            elseif ($script:SelPrivate.Contains($n)) { $role = L 'rolePrivate' }
             $it.SubItems[5].Text = $role
         }
     }
     function Update-StatusLine {
-        $auto = if (Test-AutoTask) { 'เปิดใช้งาน ✔' } else { 'ยังไม่เปิดใช้งาน' }
-        $cfgTxt = 'ยังไม่ได้ตั้งค่า'
+        $auto = if (Test-AutoTask) { L 'autoOn' } else { L 'autoOff' }
+        $cfgTxt = L 'notSet'
         $cfg = Read-Config
         if ($cfg -and $cfg.public) {
-            $cfgTxt = ("ต้นทาง '{0}' → ปลายทาง: {1}" -f $cfg.public, $(if ($cfg.private.Count) { $cfg.private -join ', ' } else { '(ไม่มี)' }))
+            $tg = if (@($cfg.private).Count) { @($cfg.private) -join ', ' } else { L 'savedNone' }
+            $cfgTxt = ("{0} '{1}' → {2}: {3}" -f (L 'savedSrc'), $cfg.public, (L 'savedTgt'), $tg)
         }
-        $script:StatusLabel.Text = ("ทำงานอัตโนมัติหลังรีสตาร์ท: {0}   |   ค่าที่บันทึกไว้: {1}" -f $auto, $cfgTxt)
+        $script:StatusLabel.Text = ('{0}   |   {1}: {2}' -f $auto, (L 'savedLabel'), $cfgTxt)
     }
     function Refresh-Grid {
         $rows = Get-AdapterInventory
-        $ics  = Get-IcsStateMap
+        $ics  = Get-IcsStateMap -Quiet
 
-        # ซิงก์บทบาทที่รออนุมัติ = สถานะ ICS จริงในระบบ
         $script:SelPublic  = $null
         $script:SelPrivate = New-Object 'System.Collections.Generic.List[string]'
         foreach ($name in $ics.Keys) {
@@ -604,10 +965,9 @@ function Show-Gui {
         $script:ListView.Items.Clear()
         $script:AdapterRows.Clear()
         foreach ($r in $rows) {
-            $netText = if ($r.HasInternet) { '✔ มี' } elseif ($r.Status -eq 'Up') { '✘ ไม่มี' } else { '–' }
+            $netText = if ($r.HasInternet) { L 'netYes' } elseif ($r.Status -eq 'Up') { L 'netNo' } else { L 'netNA' }
             $ipText  = if ($r.IP) { $r.IP } else { '-' }
-            $vals = [string[]]@($r.Name, $r.Description, (Convert-StatusText $r.Status), $ipText, $netText, '–')
-            # สร้าง item แล้วเติม SubItems ทีละตัว — ห้ามส่ง array เข้า New-Object ตรง ๆ (PS จะ unroll เป็นหลาย argument แล้วจับ ctor ผิด)
+            $vals = [string[]]@($r.Name, $r.Description, (Convert-StatusText $r.Status), $ipText, $netText, (L 'roleNone'))
             $it = New-Object System.Windows.Forms.ListViewItem([string]$vals[0])
             for ($ci = 1; $ci -lt $vals.Count; $ci++) { [void]$it.SubItems.Add([string]$vals[$ci]) }
             if ($r.HasInternet) { $it.BackColor = [System.Drawing.Color]::FromArgb(220, 245, 225) }
@@ -618,7 +978,6 @@ function Show-Gui {
         Update-RoleColumn
         Write-Log ("ตรวจพบการ์ด {0} ตัว: {1}" -f $rows.Count, (($rows | ForEach-Object { $_.Name }) -join ', '))
 
-        # แนะนำต้นทางอัตโนมัติ ถ้ายังไม่มีการแชร์ในระบบและยังไม่ได้เลือก
         if (-not $script:SelPublic) {
             $candidate = $rows | Where-Object { $_.HasInternet } | Select-Object -First 1
             if ($candidate) {
@@ -633,6 +992,141 @@ function Show-Gui {
         if ($script:ListView.SelectedItems.Count -eq 0) { return $null }
         return $script:ListView.SelectedItems[0].Text
     }
+    function Capture-IpBackup {
+        param([string[]]$AdapterNames)
+        $backup = @{}
+        foreach ($n in ($AdapterNames | Where-Object { $_ })) {
+            $backup[$n] = Get-AdapterIpSnapshot -AdapterName $n
+        }
+        return $backup
+    }
+
+    # ---------------------------------------------------------------- tray icon + watcher
+    # หมายเหตุ: ใช้ ::new() แทน New-Object positional — New-Object ของ type นี้ bind parameter ผิดใน scope นี้
+    $script:TrayIcon = [System.Windows.Forms.NotifyIcon]::new()
+    $script:TrayIcon.Icon = New-StateIcon -Active $false
+    $script:TrayIcon.Visible = $true
+
+    $trayMenu = [System.Windows.Forms.ContextMenuStrip]::new()
+    $miOpen  = [System.Windows.Forms.ToolStripMenuItem]::new()
+    $miStart = [System.Windows.Forms.ToolStripMenuItem]::new()
+    $miStop  = [System.Windows.Forms.ToolStripMenuItem]::new()
+    $miExit  = [System.Windows.Forms.ToolStripMenuItem]::new()
+    [void]$trayMenu.Items.Add($miOpen)
+    [void]$trayMenu.Items.Add($miStart)
+    [void]$trayMenu.Items.Add($miStop)
+    [void]$trayMenu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+    [void]$trayMenu.Items.Add($miExit)
+    $script:TrayIcon.ContextMenuStrip = $trayMenu
+    $script:TrayIcon.Add_DoubleClick({ Open-MainWindow })
+
+    function Update-TrayState {
+        try {
+            $state = Get-IcsStateMap -Quiet
+            $activePub = $null
+            $activePriv = @()
+            foreach ($k in $state.Keys) {
+                if ($state[$k].Enabled) {
+                    if ($state[$k].Type -eq 0) { $activePub = $k }
+                    else { $activePriv += $k }
+                }
+            }
+            $active = ($null -ne $activePub) -and ($activePriv.Count -gt 0)
+            # เปลี่ยนไอคอนเฉพาะเมื่อสถานะเปลี่ยน (กัน GDI handle leak จากการวาดซ้ำทุก 10 วินาที)
+            if ($active -ne $script:LastTrayActive) {
+                $script:TrayIcon.Icon = New-StateIcon -Active ([bool]$active)
+                $script:LastTrayActive = $active
+            }
+            $stateWord = if ($active) { L 'trayOn' } else { L 'trayOff' }
+            $summary = if ($active) { "$activePub → $($activePriv -join ', ')" } else { "$(L 'savedLabel'): $(L 'notSet')" }
+            $tip = 'Share My Internet v{0} — {1}: {2}' -f $script:Version, $stateWord, $summary
+            if ($tip.Length -gt 63) { $tip = $tip.Substring(0, 60) + '...' }
+            $script:TrayIcon.Text = $tip
+        } catch { }
+    }
+
+    # watcher: ตรวจทุก 10 วินาที + เมื่อมี event เครือข่ายเปลี่ยน → ถ้า state เพี้ยนจาก config ให้ re-apply
+    $watcher = New-Object System.Windows.Forms.Timer
+    $watcher.Interval = 10000
+    $watcher.Add_Tick({
+        try {
+            if ($script:WatcherBusy) { return }
+            Update-TrayState
+            if (-not (Test-Elevated)) { return }
+            $cfg = Read-Config
+            if (-not $cfg -or -not $cfg.autoStart -or -not $cfg.public) { return }
+            $state = Get-IcsStateMap -Quiet
+            if ($state.Count -eq 0) { return }
+            $wantPub = [string]$cfg.public
+            $wantPriv = @($cfg.private | Where-Object { $_ })
+            $need = $false
+            $pubEnabled = $false
+            foreach ($k in $state.Keys) {
+                if (-not $state[$k].Enabled) { continue }
+                if ($state[$k].Type -eq 0) {
+                    if ($k -eq $wantPub) { $pubEnabled = $true } else { $need = $true }
+                } else {
+                    if ($wantPriv -notcontains $k) { $need = $true }
+                }
+            }
+            if (-not $pubEnabled) { $need = $true }
+            foreach ($p in $wantPriv) {
+                if ($state.ContainsKey($p)) {
+                    if (-not $state[$p].Enabled -or ($state[$p].Type -ne 1)) { $need = $true }
+                }
+            }
+            if ($need) {
+                $script:WatcherBusy = $true
+                try {
+                    Write-Log (L 'watchReapply') 'INFO'
+                    $null = Invoke-ApplySharing -PublicAdapter $wantPub -PrivateAdapters $wantPriv
+                    Show-Balloon (L 'balloonReappliedTitle') (L 'balloonReapplied')
+                    Write-Log 'watcher: กู้คืนการแชร์เรียบร้อย ✔' 'OK'
+                } catch {
+                    Write-Log ('watcher: กู้คืนไม่สำเร็จ: ' + $_.Exception.Message) 'ERROR'
+                } finally {
+                    $script:WatcherBusy = $false
+                    Update-TrayState
+                }
+            }
+        } catch { }
+    })
+    $watcher.Start()
+
+    $script:OnNetChanged = { $script:NetDirty = $true }
+    try {
+        [System.Net.NetworkInformation.NetworkChange]::add_NetworkAddressChanged($script:OnNetChanged)
+        [System.Net.NetworkInformation.NetworkChange]::add_NetworkAvailabilityChanged($script:OnNetChanged)
+    } catch { }
+    # ใช้ NetDirty เป็นแค่สัญญาณให้ user รู้ว่ามี event (watcher ตรวจอยู่แล้วทุก 10 วิ)
+    $script:NetDirty = $false
+
+    # ---------------------------------------------------------------- apply language
+    function Apply-Language {
+        $script:Form.Text = ('Share My Internet v{0} — {1}' -f $script:Version, (L 'titleSuffix'))
+        $lblHint.Text = ((L 'hint1') + "`n" + (L 'hint2'))
+        $colKeys = @('colCard', 'colDevice', 'colStatus', 'colIP', 'colNet', 'colRole')
+        for ($i = 0; $i -lt $colKeys.Count; $i++) { $script:ListView.Columns[$i].Text = L $colKeys[$i] }
+        $btnRefresh.Text    = L 'btnRefresh'
+        $btnSetPublic.Text  = L 'btnSetPublic'
+        $btnSetPrivate.Text = L 'btnSetPrivate'
+        $btnClearRole.Text  = L 'btnClearRole'
+        $btnStart.Text      = L 'btnStart'
+        $btnStop.Text       = L 'btnStop'
+        $btnAuto.Text       = L 'btnAuto'
+        $btnNoAuto.Text     = L 'btnNoAuto'
+        $btnOpenLog.Text    = L 'btnOpenLog'
+        $btnOpenNcpa.Text   = L 'btnOpenNcpa'
+        $btnAbout.Text      = L 'btnAbout'
+        $lblLog.Text        = L 'lblLog'
+        $miOpen.Text  = L 'trayOpen'
+        $miStart.Text = L 'trayStart'
+        $miStop.Text  = L 'trayStop'
+        $miExit.Text  = L 'trayExit'
+        Update-RoleColumn
+        Update-StatusLine
+        Update-TrayState
+    }
 
     # ---------------------------------------------------------------- event handlers
     $btnRefresh.Add_Click({
@@ -641,7 +1135,7 @@ function Show-Gui {
 
     $btnSetPublic.Add_Click({
         $name = Get-SelectedAdapterName
-        if (-not $name) { Show-Info 'กรุณาเลือกการ์ดในตารางก่อน' 'Warning'; return }
+        if (-not $name) { Show-Info (L 'msgSelectFirst') 'Warning'; return }
         if ($script:SelPrivate.Contains($name)) { $script:SelPrivate.Remove($name) }
         $script:SelPublic = $name
         Update-RoleColumn
@@ -650,8 +1144,8 @@ function Show-Gui {
 
     $btnSetPrivate.Add_Click({
         $name = Get-SelectedAdapterName
-        if (-not $name) { Show-Info 'กรุณาเลือกการ์ดในตารางก่อน' 'Warning'; return }
-        if ($script:SelPublic -eq $name) { Show-Info ("การ์ด '{0}' ถูกตั้งเป็นต้นทางอยู่ — ต้นทางกับปลายทางต้องเป็นการ์ดคนละตัว" -f $name) 'Warning'; return }
+        if (-not $name) { Show-Info (L 'msgSelectFirst') 'Warning'; return }
+        if ($script:SelPublic -eq $name) { Show-Info ((L 'msgCantBoth') -f $name) 'Warning'; return }
         if (-not $script:SelPrivate.Contains($name)) { $script:SelPrivate.Add($name) }
         Update-RoleColumn
         Write-Log ("เลือก '" + $name + "' เป็นปลายทาง (Private) — จะปล่อยอินเตอร์เน็ตผ่านการ์ดนี้")
@@ -659,7 +1153,7 @@ function Show-Gui {
 
     $btnClearRole.Add_Click({
         $name = Get-SelectedAdapterName
-        if (-not $name) { Show-Info 'กรุณาเลือกการ์ดในตารางก่อน' 'Warning'; return }
+        if (-not $name) { Show-Info (L 'msgSelectFirst') 'Warning'; return }
         if ($script:SelPublic -eq $name) { $script:SelPublic = $null }
         $script:SelPrivate.Remove($name) | Out-Null
         Update-RoleColumn
@@ -669,8 +1163,8 @@ function Show-Gui {
     $btnStart.Add_Click({
         try {
             Set-Busy $true
-            if (-not $script:SelPublic) { Show-Info 'ยังไม่ได้เลือกการ์ดต้นทาง (Public)' 'Warning'; return }
-            if ($script:SelPrivate.Count -eq 0) { Show-Info "ยังไม่ได้เลือกการ์ดปลายทาง (Private)`nเลือกการ์ดที่จะปล่อยเน็ตให้ก่อน แล้วกด 'เลือกเป็นปลายทาง'" 'Warning'; return }
+            if (-not $script:SelPublic) { Show-Info (L 'msgNoSource') 'Warning'; return }
+            if ($script:SelPrivate.Count -eq 0) { Show-Info (L 'msgNoTarget') 'Warning'; return }
 
             $rows = Get-AdapterInventory
             foreach ($n in $script:SelPrivate) {
@@ -681,17 +1175,18 @@ function Show-Gui {
             }
 
             Write-Log 'กำลังเปิดการแชร์อินเตอร์เน็ต...'
+            $backup = Capture-IpBackup -AdapterNames $script:SelPrivate.ToArray()
             $null = Invoke-ApplySharing -PublicAdapter $script:SelPublic -PrivateAdapters $script:SelPrivate.ToArray()
 
             $cfg = Read-Config
             $auto = if ($cfg) { [bool]$cfg.autoStart } else { $false }
-            Save-Config -PublicAdapter $script:SelPublic -PrivateAdapters $script:SelPrivate.ToArray() -AutoStart $auto
+            Save-Config -PublicAdapter $script:SelPublic -PrivateAdapters $script:SelPrivate.ToArray() -AutoStart $auto -IpBackup $backup
 
             Write-Log 'เปิดการแชร์สำเร็จ ✔'
-            Show-Info ("เปิดการแชร์สำเร็จ!`nต้นทาง: {0}`nปลายทาง: {1}`n`nตรวจสอบได้ที่ Control Panel → Network Connections → คลิกขวาที่การ์ด → Properties → แท็บ Sharing" -f $script:SelPublic, ($script:SelPrivate -join ', ')) 'Information'
+            Show-Info ((L 'msgStartOk') -f $script:SelPublic, ($script:SelPrivate -join ', ')) 'Information'
         } catch {
             Write-Log ("เกิดข้อผิดพลาด: " + $_.Exception.Message) 'ERROR'
-            Show-Info ("เปิดการแชร์ไม่สำเร็จ:`n" + $_.Exception.Message) 'Error'
+            Show-Info ((L 'applyFailTitle') + "`n" + $_.Exception.Message) 'Error'
         } finally {
             Set-Busy $false
             Refresh-Grid
@@ -699,16 +1194,16 @@ function Show-Gui {
     })
 
     $btnStop.Add_Click({
-        if (-not (Show-Confirm 'หยุดการแชร์อินเตอร์เน็ตทุกการ์ด?')) { return }
+        if (-not (Show-Confirm (L 'msgStopConfirm'))) { return }
         try {
             Set-Busy $true
-            $null = Invoke-DisableAllSharing
+            Invoke-StopSharingAndRestore
             $cfg = Read-Config
             if ($cfg) { Save-Config -PublicAdapter $cfg.public -PrivateAdapters $cfg.private -AutoStart $false }
-            Write-Log 'หยุดการแชร์ทั้งหมดแล้ว (หลังรีสตาร์ทจะไม่เปิดแชร์อัตโนมัติ — ถ้าต้องการถอน task ให้กดปุ่มยกเลิกอัตโนมัติ)'
+            Write-Log 'หยุดการแชร์ทั้งหมดแล้ว (คืนค่า IP เดิมให้การ์ดปลายทาง + หลังรีสตาร์ทจะไม่เปิดแชร์อัตโนมัติ)'
         } catch {
             Write-Log ("เกิดข้อผิดพลาด: " + $_.Exception.Message) 'ERROR'
-            Show-Info ("หยุดการแชร์ไม่สำเร็จ:`n" + $_.Exception.Message) 'Error'
+            Show-Info ((L 'stopFailTitle') + "`n" + $_.Exception.Message) 'Error'
         } finally {
             Set-Busy $false
             Refresh-Grid
@@ -718,22 +1213,23 @@ function Show-Gui {
     $btnAuto.Add_Click({
         try {
             Set-Busy $true
-            if (-not $script:SelPublic) { Show-Info 'ยังไม่ได้เลือกการ์ดต้นทาง (Public)' 'Warning'; return }
-            if ($script:SelPrivate.Count -eq 0) { Show-Info 'ยังไม่ได้เลือกการ์ดปลายทาง (Private)' 'Warning'; return }
+            if (-not $script:SelPublic) { Show-Info (L 'msgNoSource') 'Warning'; return }
+            if ($script:SelPrivate.Count -eq 0) { Show-Info (L 'msgNoTarget') 'Warning'; return }
 
-            if (-not (Show-Confirm ("ตั้งค่าให้แชร์อัตโนมัติหลังรีสตาร์ท Windows?`n`nต้นทาง: {0}`nปลายทาง: {1}`n`nระบบจะ: ① บันทึกค่านี้ ② สร้าง Scheduled Task ตอน log on ③ ตั้งบริการ ICS เปิดอัตโนมัติ ④ เปิดการแชร์ทันที" -f $script:SelPublic, ($script:SelPrivate -join ', ')))) { return }
+            if (-not (Show-Confirm ((L 'msgAutoConfirm') -f $script:SelPublic, ($script:SelPrivate -join ', ')))) { return }
 
             Write-Log 'กำลังตั้งค่าให้ทำงานอัตโนมัติหลังรีสตาร์ท...'
-            Save-Config -PublicAdapter $script:SelPublic -PrivateAdapters $script:SelPrivate.ToArray() -AutoStart $true
+            $backup = Capture-IpBackup -AdapterNames $script:SelPrivate.ToArray()
+            Save-Config -PublicAdapter $script:SelPublic -PrivateAdapters $script:SelPrivate.ToArray() -AutoStart $true -IpBackup $backup
             Register-AutoTask
-            Write-Log ("สร้าง Scheduled Task '{0}' แล้ว" -f $script:TaskName)
+            Write-Log ("สร้าง Scheduled Task '{0}' แล้ว (โหมด tray + เฝ้าระวัง)" -f $script:TaskName)
 
             $null = Invoke-ApplySharing -PublicAdapter $script:SelPublic -PrivateAdapters $script:SelPrivate.ToArray()
             Write-Log 'ตั้งค่าอัตโนมัติสำเร็จ ✔ — หลังรีสตาร์ทเครื่อง โปรแกรมจะกลับมาแชร์แบบนี้ให้เอง'
-            Show-Info "ตั้งค่าให้ทำงานอัตโนมัติหลังรีสตาร์ทสำเร็จ!`n`nครั้งหน้าเปิดเครื่อง ระบบจะเปิดแชร์ตามค่านี้ให้เอง (ดูผลการทำงานได้ที่ไฟล์ apply.log)" 'Information'
+            Show-Info (L 'msgAutoOk') 'Information'
         } catch {
             Write-Log ("เกิดข้อผิดพลาด: " + $_.Exception.Message) 'ERROR'
-            Show-Info ("ตั้งค่าอัตโนมัติไม่สำเร็จ:`n" + $_.Exception.Message) 'Error'
+            Show-Info ((L 'autoFailTitle') + "`n" + $_.Exception.Message) 'Error'
         } finally {
             Set-Busy $false
             Refresh-Grid
@@ -744,31 +1240,119 @@ function Show-Gui {
         try {
             Set-Busy $true
             if (-not (Test-AutoTask)) {
-                Show-Info 'ยังไม่ได้ตั้งค่าให้ทำงานอัตโนมัติอยู่แล้ว' 'Information'
+                Show-Info (L 'msgNoAutoNone') 'Information'
                 return
             }
-            if (-not (Show-Confirm "ยกเลิกการทำงานอัตโนมัติหลังรีสตาร์ท?`n(การแชร์ที่เปิดอยู่จะยังไม่ถูกปิด)")) { return }
+            if (-not (Show-Confirm (L 'msgNoAutoConfirm'))) { return }
             Unregister-AutoTask
             $cfg = Read-Config
             if ($cfg) { Save-Config -PublicAdapter $cfg.public -PrivateAdapters $cfg.private -AutoStart $false }
             Write-Log 'ยกเลิกการทำงานอัตโนมัติหลังรีสตาร์ทแล้ว ✔'
-            Show-Info 'ยกเลิกอัตโนมัติเรียบร้อย' 'Information'
+            Show-Info (L 'msgNoAutoOk') 'Information'
         } catch {
             Write-Log ("เกิดข้อผิดพลาด: " + $_.Exception.Message) 'ERROR'
-            Show-Info ("ยกเลิกอัตโนมัติไม่สำเร็จ:`n" + $_.Exception.Message) 'Error'
+            Show-Info ((L 'noAutoFailTitle') + "`n" + $_.Exception.Message) 'Error'
         } finally {
             Set-Busy $false
             Update-StatusLine
         }
     })
 
-    # ---------------------------------------------------------------- start
-    $script:Form.Add_Shown({
-        $script:Form.Activate()
-        try { Refresh-Grid } catch { Write-Log ("โหลดรายการการ์ดไม่สำเร็จ: " + $_.Exception.Message) 'ERROR' }
+    $btnOpenLog.Add_Click({
+        try {
+            if (-not (Test-Path $script:ApplyLogPath)) { Add-FileLogLine '(log opened)' }
+            Start-Process notepad.exe $script:ApplyLogPath
+        } catch { Show-Info ((L 'msgOpenFail') -f $_.Exception.Message) 'Error' }
     })
-    Write-Log 'ยินดีต้อนรับ — กดปุ่ม "รีเฟรช / ตรวจอินเตอร์เน็ต" เพื่อเริ่มต้น'
-    [void]$script:Form.ShowDialog()
+
+    $btnOpenNcpa.Add_Click({
+        try { Start-Process ncpa.cpl } catch { Show-Info ((L 'msgOpenFail') -f $_.Exception.Message) 'Error' }
+    })
+
+    $btnAbout.Add_Click({
+        Show-Info ((L 'aboutBody') -f $script:Version) 'Information'
+    })
+
+    $btnLang.Add_Click({
+        $script:Lang = if ($script:Lang -eq 'th') { 'en' } else { 'th' }
+        $cfg = Read-Config
+        if ($cfg) {
+            Save-Config -PublicAdapter $cfg.public -PrivateAdapters $cfg.private -AutoStart ([bool]$cfg.autoStart) -Lang $script:Lang
+        } else {
+            Save-Config -PublicAdapter '' -PrivateAdapters @() -AutoStart $false -Lang $script:Lang
+        }
+        Apply-Language
+        Refresh-Grid
+        Write-Log ("language switched to: " + $script:Lang)
+    })
+
+    $miOpen.Add_Click({ Open-MainWindow })
+
+    $miStart.Add_Click({
+        try {
+            $script:WatcherBusy = $true
+            $cfg = Read-Config
+            if (-not $cfg -or -not $cfg.public) { Show-Balloon (L 'balloonHideTitle') (L 'msgNoSource'); return }
+            $backup = Capture-IpBackup -AdapterNames @($cfg.private)
+            $null = Invoke-ApplySharing -PublicAdapter ([string]$cfg.public) -PrivateAdapters @($cfg.private)
+            Save-Config -PublicAdapter ([string]$cfg.public) -PrivateAdapters @($cfg.private) -AutoStart ([bool]$cfg.autoStart) -IpBackup $backup
+            Show-Balloon (L 'balloonReappliedTitle') (L 'balloonReapplied')
+        } catch {
+            Show-Balloon (L 'applyFailTitle') $_.Exception.Message
+        } finally {
+            $script:WatcherBusy = $false
+            Update-TrayState
+        }
+    })
+
+    $miStop.Add_Click({
+        try {
+            $script:WatcherBusy = $true
+            Invoke-StopSharingAndRestore
+            $cfg = Read-Config
+            if ($cfg) { Save-Config -PublicAdapter $cfg.public -PrivateAdapters $cfg.private -AutoStart $false }
+            Show-Balloon (L 'trayStop') (L 'trayOff')
+        } catch {
+            Show-Balloon (L 'stopFailTitle') $_.Exception.Message
+        } finally {
+            $script:WatcherBusy = $false
+            Update-TrayState
+        }
+    })
+
+    $miExit.Add_Click({
+        $script:ReallyExit = $true
+        $script:Form.Close()
+    })
+
+    $script:Form.Add_FormClosing({
+        param($s, $e)
+        if ($script:ReallyExit) { return }
+        $e.Cancel = $true
+        Hide-To-Tray
+        if (-not $script:HideHintShown) {
+            $script:HideHintShown = $true
+            Show-Balloon (L 'balloonHideTitle') (L 'balloonHide')
+        }
+    })
+
+    $script:Form.Add_Shown({
+        if ($TrayOnly) { Hide-To-Tray }
+        else { $script:Form.Activate() }
+        try { Refresh-Grid } catch { Write-Log ("โหลดรายการการ์ดไม่สำเร็จ: " + $_.Exception.Message) 'ERROR' }
+        Update-TrayState
+    })
+
+    Apply-Language
+    if (-not $TrayOnly) { Write-Log 'ยินดีต้อนรับ — กดปุ่ม "รีเฟรช / ตรวจอินเตอร์เน็ต" เพื่อเริ่มต้น' }
+    else { Write-Log 'เริ่มโหมด tray — เฝ้าระวังและกู้คืนการแชร์อัตโนมัติ' }
+
+    [void][System.Windows.Forms.Application]::Run($script:Form)
+
+    try {
+        $script:TrayIcon.Visible = $false
+        $script:TrayIcon.Dispose()
+    } catch { }
     $script:Form.Dispose()
 }
 
@@ -791,33 +1375,36 @@ if ($ApplySaved) {
     exit $exitCode
 }
 
-# --- GUI: self-elevate ถ้ายังไม่ได้รันแบบ admin
-$identity  = [Security.Principal.WindowsIdentity]::GetCurrent()
-$principal = New-Object Security.Principal.WindowsPrincipal($identity)
-$isAdmin   = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-if (-not $isAdmin) {
+# โหลดภาษาจาก config
+$cfgLang = Read-Config
+if ($cfgLang -and ($cfgLang.lang -in 'th', 'en')) { $script:Lang = [string]$cfgLang.lang }
+
+# --- Tray mode และ GUI mode ต้องการสิทธิ์ admin → self-elevate
+if (-not (Test-Elevated)) {
     try {
-        $elevArgs = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $PSCommandPath
+        $elevArgs = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $script:ScriptPath
+        if ($Tray) { $elevArgs = $elevArgs + ' -Tray' }
         Start-Process -FilePath 'powershell.exe' -ArgumentList $elevArgs -Verb RunAs | Out-Null
         exit 0
     } catch {
         try {
             Add-Type -AssemblyName System.Windows.Forms
-            [void][System.Windows.Forms.MessageBox]::Show('ยกเลิกการขอสิทธิ์ admin — โปรแกรมต้องรันแบบ administrator จึงจะตั้งค่าการแชร์ได้', 'Share My Internet', 'OK', 'Warning')
+            [void][System.Windows.Forms.MessageBox]::Show((L 'msgUacCancel'), 'Share My Internet', 'OK', 'Warning')
         } catch { }
         exit 1
     }
 }
 
 try {
-    Show-Gui
+    if ($Tray) { Show-Gui -TrayOnly }
+    else { Show-Gui }
 } catch {
     $crashLog = Join-Path $script:ScriptDir 'gui-crash.log'
     $line = "[{0}] FATAL: {1}`n{2}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $_.Exception.Message, $_.ScriptStackTrace
     try { Add-Content -Path $crashLog -Value $line -Encoding UTF8 } catch { }
     try {
         Add-Type -AssemblyName System.Windows.Forms
-        [void][System.Windows.Forms.MessageBox]::Show(("โปรแกรมเกิดข้อผิดพลาด:`n" + $_.Exception.Message + "`n`nบันทึกรายละเอียดไว้ที่ไฟล์ gui-crash.log"), 'Share My Internet', 'OK', 'Error')
+        [void][System.Windows.Forms.MessageBox]::Show(((L 'msgCrash') -f $_.Exception.Message), 'Share My Internet', 'OK', 'Error')
     } catch { }
 }
 exit 0
