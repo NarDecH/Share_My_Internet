@@ -1,0 +1,7 @@
+# runtime files (สร้างขึ้นตอนใช้งานจริงบนเครื่อง — ไม่ควรขึ้น repo)
+config.json
+apply.log
+gui-crash.log
+
+# workspace metadata (ZCode)
+.zcode/
