@@ -31,7 +31,7 @@ if (-not $script:ScriptDir) { $script:ScriptDir = Split-Path -Parent $MyInvocati
 $script:ConfigPath    = Join-Path $script:ScriptDir 'config.json'
 $script:ApplyLogPath  = Join-Path $script:ScriptDir 'apply.log'
 $script:TaskName      = 'ShareMyInternet-AutoApply'
-$script:Version       = '1.0.0'
+$script:Version       = '1.0.1'
 $script:RepoUrl       = 'https://github.com/NarDecH/Share_My_Internet'
 
 $script:IsHeadless = $false
@@ -315,6 +315,39 @@ function Get-AdapterIpSnapshot {
     return $snap
 }
 
+# ทำความสะอาด snapshot ของ IP: ค่าที่ ICS ตั้งเอง (192.168.137.x) หรือค่าที่คืนไม่ได้ (ไม่มี prefix)
+# ต้องไม่ถูกใช้เป็น "ค่า IP เดิม" — ถือว่าเดิมเป็น DHCP แทน
+function Get-SafeIpSnapshot {
+    param($Snapshot)
+    if (-not $Snapshot) { return $null }
+    $snap = ConvertTo-Hashtable $Snapshot
+    $dhcp = $true
+    if ($snap.ContainsKey('dhcp')) { $dhcp = [bool]$snap['dhcp'] }
+    $ip = [string]$snap['ip']
+    $prefix = 0
+    if ($snap['prefix']) { $prefix = [int]$snap['prefix'] }
+    $dns = @($snap['dns'] | Where-Object { $_ })
+    if ($ip -like '192.168.137.*') { $ip = ''; $prefix = 0; $dhcp = $true }
+    if ((-not $dhcp) -and ((-not $ip) -or ($prefix -lt 1) -or ($prefix -gt 32))) { $ip = ''; $prefix = 0; $dhcp = $true }
+    if ($ip) { $dhcp = $false }
+    return @{ dhcp = $dhcp; ip = $ip; prefix = $prefix; dns = $dns }
+}
+
+# รวม backup ใหม่กับของเดิม: เก็บค่าเดิมไว้ก่อน (ค่าที่จับได้ใหม่ตอนแชร์อยู่อาจเป็นค่าของ ICS เอง)
+function Merge-IpBackup {
+    param($Existing, [string[]]$AdapterNames, $Fresh)
+    $out = ConvertTo-Hashtable $Existing
+    if ($null -eq $out) { $out = @{} }
+    $freshMap = ConvertTo-Hashtable $Fresh
+    foreach ($n in ($AdapterNames | Where-Object { $_ })) {
+        $old = Get-SafeIpSnapshot $out[$n]
+        if ($old) { $out[$n] = $old; continue }
+        $new = Get-SafeIpSnapshot $freshMap[$n]
+        if ($new) { $out[$n] = $new }
+    }
+    return $out
+}
+
 # ------------------------------------------------------------------ ICS (Internet Connection Sharing)
 function Get-IcsStateMap {
     param([switch]$Quiet)
@@ -495,7 +528,7 @@ function Restore-PrivateAdapterIp {
     $cfg = Read-Config
     foreach ($n in ($AdapterNames | Where-Object { $_ })) {
         $snap = $null
-        if ($cfg -and $cfg.ipBackup -and $cfg.ipBackup.$n) { $snap = $cfg.ipBackup.$n }
+        if ($cfg -and $cfg.ipBackup) { $snap = Get-SafeIpSnapshot $cfg.ipBackup.$n }
         if (-not $snap) {
             # heuristic: ถ้าตอนนี้เป็น static 192.168.137.1 แสดงว่า ICS ตั้งให้ → เดิมน่าจะเป็น DHCP
             $ifi = Get-NetIPInterface -InterfaceAlias $n -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -508,13 +541,18 @@ function Restore-PrivateAdapterIp {
             continue
         }
         try {
-            Get-NetIPAddress -InterfaceAlias $n -IPAddress '192.168.137.1' -ErrorAction SilentlyContinue |
-                Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue
             if ([bool]$snap.dhcp) {
+                # ลบ IP แบบ static ที่ ICS ใส่ไว้ก่อน แล้วค่อยเปิด DHCP
+                Get-NetIPAddress -InterfaceAlias $n -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+                    Where-Object { $_.IPAddress -notlike '169.254.*' -and $_.PrefixOrigin -ne 'Dhcp' } |
+                    Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue
                 Set-NetIPInterface -InterfaceAlias $n -AddressFamily IPv4 -Dhcp Enabled -ErrorAction Stop
                 Set-DnsClientServerAddress -InterfaceAlias $n -ResetServerAddresses -ErrorAction SilentlyContinue
                 Write-Log ("คืนค่า DHCP (รับ IP อัตโนมัติ) ให้ '" + $n + "' แล้ว") 'OK'
             } elseif ($snap.ip) {
+                Get-NetIPAddress -InterfaceAlias $n -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+                    Where-Object { $_.IPAddress -like '192.168.137.*' -and ($_.IPAddress -ne [string]$snap.ip) } |
+                    Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue
                 Set-NetIPAddress -InterfaceAlias $n -IPAddress ([string]$snap.ip) -PrefixLength ([int]$snap.prefix) -ErrorAction Stop
                 if (@($snap.dns).Count -gt 0) {
                     Set-DnsClientServerAddress -InterfaceAlias $n -ServerAddresses @($snap.dns) -ErrorAction SilentlyContinue
@@ -541,6 +579,23 @@ function Invoke-StopSharingAndRestore {
     $cfg = Read-Config
     if ($cfg) { $targets = @($targets + @($cfg.private) | Where-Object { $_ } | Select-Object -Unique) }
     Restore-PrivateAdapterIp -AdapterNames $targets
+    # การ์ดที่กลับมารับ DHCP แล้ว ไม่ต้องเก็บค่า IP เดิมไว้ใช้ซ้ำ (กันคืนค่าผิดในรอบถัดไป)
+    if ($cfg -and $cfg.ipBackup) {
+        $keep = ConvertTo-Hashtable $cfg.ipBackup
+        $changed = $false
+        foreach ($n in $targets) {
+            if (-not $keep.ContainsKey($n)) { continue }
+            $ifi = Get-NetIPInterface -InterfaceAlias $n -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($ifi -and ($ifi.Dhcp -eq 'Enabled')) { $keep.Remove($n); $changed = $true }
+        }
+        if ($changed) {
+            try {
+                Save-Config -PublicAdapter ([string]$cfg.public) -PrivateAdapters @($cfg.private) -AutoStart ([bool]$cfg.autoStart) -Lang ([string]$cfg.lang) -IpBackup $keep
+            } catch {
+                Write-Log ("ล้างค่า IP เดิมใน config ไม่สำเร็จ: " + $_.Exception.Message) 'WARN'
+            }
+        }
+    }
 }
 
 # ------------------------------------------------------------------ scheduled task (auto-start after reboot)
@@ -658,6 +713,34 @@ function Start-ConfigTest {
         Write-Host ("saved:   ipBackup['Ethernet 2'].dhcp={0}" -f $cfg.ipBackup.'Ethernet 2'.dhcp)
         $ok = ($cfg.public -eq 'Wi-Fi "test" \x') -and ($cfg.private.Count -eq 2) -and ($cfg.autoStart -eq $true) -and
               ($cfg.lang -eq 'en') -and ($cfg.ipBackup.'Ethernet 2'.dhcp -eq $true)
+        Write-Host ($(if ($ok) { 'PASS' } else { 'FAIL' }) + '  config round-trip (quotes and backslash kept)')
+
+        # ค่า IP ที่ ICS ตั้งเอง (192.168.137.1) ต้องไม่ถูกใช้เป็น "ค่า IP เดิม"
+        $safe = Get-SafeIpSnapshot @{ dhcp = $false; ip = '192.168.137.1'; prefix = 24; dns = @() }
+        $okIcs = ($safe.dhcp -eq $true) -and (-not $safe.ip) -and ($safe.prefix -eq 0)
+        $ok = $ok -and $okIcs
+        Write-Host ($(if ($okIcs) { 'PASS' } else { 'FAIL' }) + '  ICS address is not used as the original IP')
+
+        # dns ที่เคยบันทึกเป็น string ว่าง ต้องกลายเป็น array ว่าง
+        $safeDns = Get-SafeIpSnapshot @{ dhcp = $false; ip = '192.168.1.50'; prefix = 24; dns = '' }
+        $okDns = ($safeDns.dhcp -eq $false) -and ($safeDns.ip -eq '192.168.1.50') -and (@($safeDns.dns).Count -eq 0)
+        $ok = $ok -and $okDns
+        Write-Host ($(if ($okDns) { 'PASS' } else { 'FAIL' }) + '  empty DNS string is normalised')
+
+        # static ที่ไม่มี prefix ใช้คืนค่าไม่ได้ -> ถือว่าเดิมเป็น DHCP
+        $safeNoPrefix = Get-SafeIpSnapshot @{ dhcp = $false; ip = '10.0.0.5'; prefix = 0; dns = @() }
+        $okPrefix = ([bool]$safeNoPrefix.dhcp -eq $true)
+        $ok = $ok -and $okPrefix
+        Write-Host ($(if ($okPrefix) { 'PASS' } else { 'FAIL' }) + '  static IP without prefix falls back to DHCP')
+
+        # merge: ค่าเดิมที่ดีต้องไม่ถูกเขียนทับด้วยค่าที่จับได้ใหม่ (ซึ่งอาจเป็นค่าของ ICS)
+        $oldBackup = @{ 'Ethernet 2' = @{ dhcp = $true; ip = ''; prefix = 0; dns = @() } }
+        $freshSnap = @{ 'Ethernet 2' = @{ dhcp = $false; ip = '192.168.137.1'; prefix = 24; dns = @() } }
+        $merged = Merge-IpBackup -Existing $oldBackup -AdapterNames @('Ethernet 2') -Fresh $freshSnap
+        $okMerge = ([bool]$merged['Ethernet 2'].dhcp -eq $true)
+        $ok = $ok -and $okMerge
+        Write-Host ($(if ($okMerge) { 'PASS' } else { 'FAIL' }) + '  merge keeps the earlier good backup')
+
         Write-Host ($(if ($ok) { 'RESULT: PASS' } else { 'RESULT: FAIL' }))
         return $ok
     } finally {
@@ -770,6 +853,14 @@ function Show-Gui {
         [void][DpiHelper]::SetProcessDPIAware()
     } catch { }
     [System.Windows.Forms.Application]::EnableVisualStyles()
+    # กันโปรแกรมปิดเงียบ ๆ: error ใน event handler ให้บันทึกลง log แล้วทำงานต่อ
+    try {
+        [System.Windows.Forms.Application]::SetUnhandledExceptionMode([System.Windows.Forms.UnhandledExceptionMode]::CatchException)
+        [System.Windows.Forms.Application]::add_ThreadException({
+            param($sender, $args)
+            try { Write-Log ("เกิดข้อผิดพลาดในหน้าจอ: " + $args.Exception.Message) 'ERROR' } catch { }
+        })
+    } catch { }
 
     $script:Form = New-Object System.Windows.Forms.Form
     $script:Form.Size            = New-Object System.Drawing.Size(880, 700)
@@ -952,13 +1043,25 @@ function Show-Gui {
         $rows = Get-AdapterInventory
         $ics  = Get-IcsStateMap -Quiet
 
-        $script:SelPublic  = $null
-        $script:SelPrivate = New-Object 'System.Collections.Generic.List[string]'
+        $icsPub  = $null
+        $icsPriv = New-Object 'System.Collections.Generic.List[string]'
         foreach ($name in $ics.Keys) {
             if ($ics[$name].Enabled) {
-                if ($ics[$name].Type -eq 0) { $script:SelPublic = $name }
-                else { $script:SelPrivate.Add($name) }
+                if ($ics[$name].Type -eq 0) { $icsPub = $name }
+                else { $icsPriv.Add($name) }
             }
+        }
+        # ถ้าระบบยังไม่แชร์ ให้คงการเลือกที่ผู้ใช้กดไว้ (อย่าล้างตอนรีเฟรชหรือเมื่อเริ่มแชร์ไม่สำเร็จ)
+        if ($icsPub -or ($icsPriv.Count -gt 0)) {
+            $script:SelPublic = $icsPub
+            $script:SelPrivate = New-Object 'System.Collections.Generic.List[string]'
+            foreach ($p in $icsPriv) { $script:SelPrivate.Add($p) }
+        } else {
+            $names = @($rows | ForEach-Object { $_.Name })
+            $keepSel = New-Object 'System.Collections.Generic.List[string]'
+            if ($script:SelPrivate) { foreach ($p in $script:SelPrivate) { if ($names -contains $p) { $keepSel.Add($p) } } }
+            $script:SelPrivate = $keepSel
+            if ($script:SelPublic -and ($names -notcontains $script:SelPublic)) { $script:SelPublic = $null }
         }
 
         $script:ListView.BeginUpdate()
@@ -979,11 +1082,22 @@ function Show-Gui {
         Write-Log ("ตรวจพบการ์ด {0} ตัว: {1}" -f $rows.Count, (($rows | ForEach-Object { $_.Name }) -join ', '))
 
         if (-not $script:SelPublic) {
-            $candidate = $rows | Where-Object { $_.HasInternet } | Select-Object -First 1
+            # ใช้ต้นทางที่บันทึกไว้ก่อน (ถ้ามีเน็ตจริง) แล้วจึงเลือกการ์ดแรกที่มีเน็ต
+            $candidate = $null
+            $savedCfg = Read-Config
+            if ($savedCfg -and $savedCfg.public) {
+                $candidate = $rows | Where-Object { $_.Name -eq [string]$savedCfg.public -and $_.HasInternet } | Select-Object -First 1
+            }
+            $fromSaved = $null -ne $candidate
+            if (-not $candidate) { $candidate = $rows | Where-Object { $_.HasInternet } | Select-Object -First 1 }
             if ($candidate) {
                 $script:SelPublic = $candidate.Name
                 Update-RoleColumn
-                Write-Log ("แนะนำ: เลือก '{0}' เป็นต้นทางให้อัตโนมัติ (กด 'เลือกเป็นต้นทาง' เพื่อเปลี่ยนได้)" -f $candidate.Name)
+                if ($fromSaved) {
+                    Write-Log ("เลือก '{0}' เป็นต้นทางตามที่บันทึกไว้ (กด 'เลือกเป็นต้นทาง' เพื่อเปลี่ยนได้)" -f $candidate.Name)
+                } else {
+                    Write-Log ("แนะนำ: เลือก '{0}' เป็นต้นทางให้อัตโนมัติ (กด 'เลือกเป็นต้นทาง' เพื่อเปลี่ยนได้)" -f $candidate.Name)
+                }
             }
         }
         Update-StatusLine
@@ -994,11 +1108,14 @@ function Show-Gui {
     }
     function Capture-IpBackup {
         param([string[]]$AdapterNames)
-        $backup = @{}
+        $fresh = @{}
         foreach ($n in ($AdapterNames | Where-Object { $_ })) {
-            $backup[$n] = Get-AdapterIpSnapshot -AdapterName $n
+            $fresh[$n] = Get-AdapterIpSnapshot -AdapterName $n
         }
-        return $backup
+        $cfg = Read-Config
+        $old = @{}
+        if ($cfg -and $cfg.ipBackup) { $old = $cfg.ipBackup }
+        return (Merge-IpBackup -Existing $old -AdapterNames $AdapterNames -Fresh $fresh)
     }
 
     # ---------------------------------------------------------------- tray icon + watcher
@@ -1093,13 +1210,10 @@ function Show-Gui {
     })
     $watcher.Start()
 
-    $script:OnNetChanged = { $script:NetDirty = $true }
-    try {
-        [System.Net.NetworkInformation.NetworkChange]::add_NetworkAddressChanged($script:OnNetChanged)
-        [System.Net.NetworkInformation.NetworkChange]::add_NetworkAvailabilityChanged($script:OnNetChanged)
-    } catch { }
-    # ใช้ NetDirty เป็นแค่สัญญาณให้ user รู้ว่ามี event (watcher ตรวจอยู่แล้วทุก 10 วิ)
-    $script:NetDirty = $false
+    # หมายเหตุ: ห้ามผูก NetworkChange event กับ scriptblock ของ PowerShell
+    # (เดิมทำแล้วโปรแกรมปิดตัวเองทันทีหลังเปลี่ยน IP เพราะ Windows เรียก scriptblock จาก thread อื่นที่ไม่มี runspace
+    #  → PowerShell 5.1 โยน PSInvalidOperationException ที่ ScriptBlock.GetContextFromTLS แล้วปิดโปรแกรม)
+    # watcher ตรวจทุก 10 วินาทีอยู่แล้ว จึงไม่ต้องใช้ event นี้
 
     # ---------------------------------------------------------------- apply language
     function Apply-Language {
@@ -1198,13 +1312,19 @@ function Show-Gui {
         try {
             Set-Busy $true
             Invoke-StopSharingAndRestore
-            $cfg = Read-Config
-            if ($cfg) { Save-Config -PublicAdapter $cfg.public -PrivateAdapters $cfg.private -AutoStart $false }
-            Write-Log 'หยุดการแชร์ทั้งหมดแล้ว (คืนค่า IP เดิมให้การ์ดปลายทาง + หลังรีสตาร์ทจะไม่เปิดแชร์อัตโนมัติ)'
+            Write-Log 'หยุดการแชร์ทั้งหมดแล้ว (คืนค่า IP เดิมให้การ์ดปลายทาง)'
         } catch {
             Write-Log ("เกิดข้อผิดพลาด: " + $_.Exception.Message) 'ERROR'
             Show-Info ((L 'stopFailTitle') + "`n" + $_.Exception.Message) 'Error'
         } finally {
+            # ปิด autoStart เสมอ แม้ขั้นตอนหยุดแชร์จะ error — ไม่ให้ Scheduled Task เปิดแชร์กลับหลังรีสตาร์ท
+            try {
+                $cfg = Read-Config
+                if ($cfg) { Save-Config -PublicAdapter $cfg.public -PrivateAdapters $cfg.private -AutoStart $false }
+                Write-Log 'ปิดการแชร์อัตโนมัติหลังรีสตาร์ทแล้ว (autoStart = false)'
+            } catch {
+                Write-Log ("ปิด autoStart ใน config ไม่สำเร็จ: " + $_.Exception.Message) 'ERROR'
+            }
             Set-Busy $false
             Refresh-Grid
         }
@@ -1309,12 +1429,15 @@ function Show-Gui {
         try {
             $script:WatcherBusy = $true
             Invoke-StopSharingAndRestore
-            $cfg = Read-Config
-            if ($cfg) { Save-Config -PublicAdapter $cfg.public -PrivateAdapters $cfg.private -AutoStart $false }
             Show-Balloon (L 'trayStop') (L 'trayOff')
         } catch {
             Show-Balloon (L 'stopFailTitle') $_.Exception.Message
         } finally {
+            # ปิด autoStart เสมอ (เหมือนปุ่มหยุดในหน้าจอ)
+            try {
+                $cfg = Read-Config
+                if ($cfg) { Save-Config -PublicAdapter $cfg.public -PrivateAdapters $cfg.private -AutoStart $false }
+            } catch { }
             $script:WatcherBusy = $false
             Update-TrayState
         }
