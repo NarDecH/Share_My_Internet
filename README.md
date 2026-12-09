@@ -15,6 +15,9 @@ A small PowerShell + WinForms tool that shares your internet connection from one
 - **Auto-restore after reboot** — a logon Scheduled Task starts a tray watcher that re-applies your saved config
 - **Self-healing** — the tray watcher checks the network every 10 seconds and re-applies the config when adapters change or sharing disappears (🟢 sharing / 🔴 idle)
 - **DHCP restore** — when you stop sharing, the target adapter's original IP/DNS settings are restored automatically
+- **Remembers your setup** — the saved source and target adapters are selected again on the next launch
+- **One instance only** — a second launch brings the running window forward instead of starting a second watcher
+- **Full log** — the window writes to `apply.log` too, not only the tray
 - **Service-wedge recovery** — automatically restarts the ICS service when Windows refuses to re-enable sharing (`0x80040201` bug)
 - **Thai / English UI** — toggle with the 🌐 button
 - Utility buttons: open `apply.log`, open Network Connections, About
@@ -28,6 +31,8 @@ A small PowerShell + WinForms tool that shares your internet connection from one
 5. To survive reboots: **Enable auto-restore after reboot**
 
 > The tray icon (🟢/🔴) keeps watching after you close the window. Right-click it to start/stop sharing or exit.
+> On Windows 11 a new icon starts in the hidden-icons pane (the `^` arrow near the clock). Pin it to keep it visible.
+> **Stop all sharing** asks whether to remove the logon task too. If you answer Yes, nothing re-enables sharing after a reboot.
 
 ## Limitations
 
@@ -53,7 +58,7 @@ A small PowerShell + WinForms tool that shares your internet connection from one
 | `ShareMyInternet.bat` | **ตัวเปิดโปรแกรม — ดับเบิลคลิกไฟล์นี้** (หรือ shortcut "Share My Internet" บนหน้าจอ) |
 | `Share-My-Internet.ps1` | ตัวโปรแกรมหลัก (ห้ามลบ) |
 | `config.json` | เกิดตอนใช้งาน — เก็บค่าต้นทาง/ปลายทาง/ภาษา/สำรองค่า IP เดิม |
-| `apply.log` | เกิดตอนใช้งาน — บันทึกผลการทำงานอัตโนมัติหลังรีสตาร์ทและตอน tray เฝ้าระวัง |
+| `apply.log` | เกิดตอนใช้งาน — บันทึกการทำงานทุกโหมด (หน้าจอ + tray) |
 | `docs/app.ico` | ไอคอนโปรแกรม (ใช้กับ shortcut) |
 
 ## วิธีใช้งาน
@@ -93,6 +98,10 @@ A small PowerShell + WinForms tool that shares your internet connection from one
 - การ์ดปลายทางจะถูก ICS ตั้ง IP เป็น `192.168.137.1` และปล่อย DHCP ช่วง `192.168.137.x` — อุปกรณ์ปลายทางควรตั้งรับ IP อัตโนมัติ
 - เมื่อกด **หยุดแชร์ทั้งหมด** โปรแกรมจะจำสถานะ IP เดิมของการ์ดปลายทางตอนเริ่มแชร์ (เก็บใน `config.json` → `ipBackup`) แล้ว**คืนค่า DHCP/IP เดิมให้เอง**
 - **แชร์ออกทาง Wi-Fi ให้เครื่องอื่นเชื่อมไร้สาย ไม่ได้ด้วยวิธีนี้** — ใช้ฟีเจอร์ *Mobile hotspot* ของ Windows แทน
+- **Windows 11 ซ่อนไอคอน tray ใหม่ไว้ในช่อง "ซ่อนไอคอน"** (ลูกศรข้างนาฬิกา) — กดลูกศร หรือปักหมุดไอคอนนี้ไว้ที่ taskbar
+- **กดหยุดแชร์แล้วโปรแกรมจะถามว่าจะลบ Scheduled Task ด้วยหรือไม่** — ตอบ "ใช่" เพื่อปิดโหมดอัตโนมัติ (หลังรีสตาร์ทจะไม่แชร์เอง) หรือ "ไม่" เพื่อเก็บโหมดอัตโนมัติไว้
+- **เปิดโปรแกรมซ้ำจะไม่เกิดหน้าต่างที่สอง** — โปรแกรมจะเปิดหน้าต่างของตัวที่รันอยู่ให้แทน
+- **การ์ดปลายทางที่ตั้ง IP ตายตัวไว้** — โปรแกรมจะถามยืนยันก่อน เพราะ ICS จะเปลี่ยน IP เป็น `192.168.137.1` (คืนค่าเดิมให้เมื่อกดหยุด ถ้ามีข้อมูลสำรอง)
 - ต้องรันแบบ admin เสมอ (โปรแกรมขอสิทธิ์เองอัตโนมัติ)
 
 ## แก้ปัญหาเมื่อใช้งานไม่ได้

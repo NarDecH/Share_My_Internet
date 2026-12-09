@@ -31,7 +31,7 @@ if (-not $script:ScriptDir) { $script:ScriptDir = Split-Path -Parent $MyInvocati
 $script:ConfigPath    = Join-Path $script:ScriptDir 'config.json'
 $script:ApplyLogPath  = Join-Path $script:ScriptDir 'apply.log'
 $script:TaskName      = 'ShareMyInternet-AutoApply'
-$script:Version       = '1.0.1'
+$script:Version       = '1.0.2'
 $script:RepoUrl       = 'https://github.com/NarDecH/Share_My_Internet'
 
 $script:IsHeadless = $false
@@ -85,6 +85,7 @@ $script:Strings = @{
     msgNoTarget    = @{ th = "ยังไม่ได้เลือกการ์ดปลายทาง (Private)`nเลือกการ์ดที่จะปล่อยเน็ตให้ก่อน แล้วกด 'เลือกเป็นปลายทาง'"; en = "No target (Private) adapter selected.`nPick an adapter to share to, then click 'Set as target'" }
     msgStartOk     = @{ th = "เปิดการแชร์สำเร็จ!`nต้นทาง: {0}`nปลายทาง: {1}`n`nตรวจสอบได้ที่ Control Panel → Network Connections → คลิกขวาที่การ์ด → Properties → แท็บ Sharing"; en = "Sharing enabled!`nSource: {0}`nTargets: {1}`n`nVerify at Control Panel → Network Connections → adapter Properties → Sharing tab" }
     msgStopConfirm = @{ th = 'หยุดการแชร์อินเตอร์เน็ตทุกการ์ด? (และคืนค่า IP เดิมให้การ์ดปลายทางที่เคยรับ DHCP อัตโนมัติ)'; en = 'Stop sharing on all adapters? (Also restores saved IP settings of target adapters)' }
+    msgRemoveAutoAsk = @{ th = "โหมดอัตโนมัติ (Scheduled Task) เปิดใช้งานอยู่`n`nลบโหมดอัตโนมัติด้วยหรือไม่?`n`nใช่ = ลบ task และปิด autoStart (หลังรีสตาร์ทจะไม่แชร์เอง)`nไม่ = เก็บ task ไว้ (หลังรีสตาร์ทจะแชร์เองอีกครั้ง)"; en = "Auto-restore (Scheduled Task) is enabled.`n`nRemove it too?`n`nYes = delete the task and turn autoStart off (no sharing after reboot)`nNo = keep the task (sharing starts again after reboot)" }
     msgAutoConfirm = @{ th = "ตั้งค่าให้แชร์อัตโนมัติหลังรีสตาร์ท Windows?`n`nต้นทาง: {0}`nปลายทาง: {1}`n`nระบบจะ: ① บันทึกค่านี้ ② สร้าง Scheduled Task ตอน log on ③ ตั้งบริการ ICS เปิดอัตโนมัติ ④ เปิดการแชร์ทันที"; en = "Enable auto-restore after Windows reboot?`n`nSource: {0}`nTargets: {1}`n`nThis will: ① Save this config ② Create a logon Scheduled Task ③ Set ICS service to automatic ④ Enable sharing now" }
     msgAutoOk      = @{ th = "ตั้งค่าให้ทำงานอัตโนมัติหลังรีสตาร์ทสำเร็จ!`n`nครั้งหน้าเปิดเครื่อง ระบบจะเปิดแชร์ตามค่านี้ให้เอง + มีไอคอนที่ tray คอยเฝ้าระวัง`n(ดูผลการทำงานได้ที่ไฟล์ apply.log)"; en = "Auto-restore after reboot enabled!`n`nNext boot: sharing resumes automatically + a tray icon keeps watching.`n(See apply.log for details)" }
     msgNoAutoNone  = @{ th = 'ยังไม่ได้ตั้งค่าให้ทำงานอัตโนมัติอยู่แล้ว'; en = 'Auto-restore is not enabled yet' }
@@ -104,6 +105,10 @@ $script:Strings = @{
     balloonHide       = @{ th = 'โปรแกรมถูกย่อไปที่ tray และจะคอยเฝ้าระวัง/กู้คืนการแชร์ให้อัตโนมัติ — คลิกขวาที่ไอคอนเพื่อออกจากโปรแกรม'; en = 'Minimized to tray — still watching and auto-restoring sharing. Right-click the icon to exit.' }
     balloonReappliedTitle = @{ th = 'กู้คืนการแชร์แล้ว ✔';       en = 'Sharing restored ✔' }
     balloonReapplied  = @{ th = 'ตรวจพบการเปลี่ยนแปลงเครือข่าย — เปิดแชร์ตามค่าที่บันทึกไว้ให้เรียบร้อย'; en = 'Network change detected — sharing re-applied from saved config.' }
+    balloonHintTitle  = @{ th = 'ไอคอนอยู่ที่ถาดระบบ';        en = 'The icon is in the system tray' }
+    balloonHint       = @{ th = 'Windows 11 ซ่อนไอคอนใหม่ไว้ในช่อง "ซ่อนไอคอน" — กดลูกศรข้างนาฬิกา หรือปักหมุดไอคอนนี้ไว้ที่ taskbar'; en = 'Windows 11 hides a new icon under "Show hidden icons" (the arrow near the clock). Pin the icon to keep it visible.' }
+    msgSingleInstance = @{ th = 'โปรแกรมทำงานอยู่แล้ว — เปิดหน้าต่างจากไอคอนถาดระบบ (หรือไอคอนในช่องซ่อนไอคอน)'; en = 'The program is already running — open its window from the tray icon (or from the hidden-icons pane).' }
+    msgStaticTarget   = @{ th = "การ์ดปลายทางมี IP ตั้งไว้ตายตัว:`n{0}`n`nICS จะเปลี่ยนเป็น 192.168.137.1 และคืนค่าเดิมให้เมื่อกดหยุด (ถ้ามีข้อมูลสำรองอยู่)`n`nดำเนินการต่อหรือไม่?"; en = "Target adapter(s) have a fixed IP:`n{0}`n`nICS will change it to 192.168.137.1 and restore it when you stop (if a backup exists).`n`nContinue?" }
     watchReapply   = @{ th = 'ตรวจพบการเปลี่ยนแปลง — กู้คืนการแชร์ตามค่าที่บันทึกไว้'; en = 'Change detected — re-applying saved sharing config' }
     applyFailTitle = @{ th = 'เปิดการแชร์ไม่สำเร็จ';            en = 'Failed to enable sharing' }
     stopFailTitle  = @{ th = 'หยุดการแชร์ไม่สำเร็จ';           en = 'Failed to stop sharing' }
@@ -137,8 +142,9 @@ function Write-Log {
         [ValidateSet('INFO', 'OK', 'WARN', 'ERROR')][string]$Level = 'INFO'
     )
     $line = "[{0}] [{1}] {2}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Level, $Message
+    # บันทึกลง apply.log ทุกโหมด (รวมหน้าจอ GUI) เพื่อให้ย้อนดูสาเหตุได้
+    Add-FileLogLine -Line $line
     if ($script:IsHeadless -or $script:LogToFile) {
-        Add-FileLogLine -Line $line
         Write-Host $line
         if ($script:LogBox) {
             $null = $script:LogBox.AppendText($line + [Environment]::NewLine)
@@ -162,6 +168,28 @@ function Test-Elevated {
     $identity  = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = New-Object Security.Principal.WindowsPrincipal($identity)
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+# ------------------------------------------------------------------ single instance
+# กันเปิดซ้อน: ถ้ามีสองตัว แต่ละตัวมี watcher ที่แย่งกันเปิด/ปิด ICS
+$script:MutexName     = 'Global\ShareMyInternet-SingleInstance'
+$script:ShowEventName = 'Global\ShareMyInternet-ShowWindow'
+
+function Enter-SingleInstance {
+    param([switch]$SignalExisting)
+    $created = $false
+    $mutex = New-Object System.Threading.Mutex($true, $script:MutexName, [ref]$created)
+    if ($created) { return $mutex }
+    $mutex.Dispose()
+    if ($SignalExisting) {
+        # ตัวที่รันอยู่เปิดหน้าต่างให้ (watcher ของมันเช็ค event นี้ทุก 10 วินาที)
+        try {
+            $ev = [System.Threading.EventWaitHandle]::OpenExisting($script:ShowEventName)
+            [void]$ev.Set()
+            $ev.Dispose()
+        } catch { }
+    }
+    return $null
 }
 
 $script:JsonEsc = { param($s) ([string]$s) -replace '\\', '\\' -replace '"', '\"' }
@@ -212,19 +240,24 @@ function Save-Config {
         [string[]]$PrivateAdapters,
         [bool]$AutoStart,
         [string]$Lang,
-        $IpBackup
+        $IpBackup,
+        [bool]$TrayHint
     )
     $old = Read-Config
     if (-not $Lang) { $Lang = if ($old -and $old.lang) { [string]$old.lang } else { $script:Lang } }
     if (-not $IpBackup) { $IpBackup = if ($old -and $old.ipBackup) { $old.ipBackup } else { @{} } }
     $ipb = ConvertTo-Hashtable $IpBackup
+    # คงค่าธง "เคยบอกเรื่องไอคอน tray แล้ว" ไว้ เว้นแต่ผู้เรียกส่งมาเอง
+    $hint = [bool]($old -and $old.trayHint)
+    if ($PSBoundParameters.ContainsKey('TrayHint')) { $hint = $TrayHint }
 
     $esc = $script:JsonEsc
     $privParts = @($PrivateAdapters | Where-Object { $_ }) | ForEach-Object { '"' + (& $esc $_) + '"' }
     $privJson  = $privParts -join ', '
     $auto      = if ($AutoStart) { 'true' } else { 'false' }
     $stamp     = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
-    $json = "{`n  `"public`": `"$(& $esc $PublicAdapter)`",`n  `"private`": [$privJson],`n  `"autoStart`": $auto,`n  `"lang`": `"$(& $esc $Lang)`",`n  `"ipBackup`": $(ConvertTo-SmiJson $ipb),`n  `"updatedAt`": `"$stamp`"`n}"
+    $hintJson  = if ($hint) { 'true' } else { 'false' }
+    $json = "{`n  `"public`": `"$(& $esc $PublicAdapter)`",`n  `"private`": [$privJson],`n  `"autoStart`": $auto,`n  `"lang`": `"$(& $esc $Lang)`",`n  `"ipBackup`": $(ConvertTo-SmiJson $ipb),`n  `"trayHint`": $hintJson,`n  `"updatedAt`": `"$stamp`"`n}"
     Set-Content -Path $script:ConfigPath -Value $json -Encoding UTF8
 }
 
@@ -241,6 +274,9 @@ function Read-Config {
             $cfg | Add-Member -NotePropertyName ipBackup -NotePropertyValue $ipb -Force
             if (-not ($cfg.PSObject.Properties['lang'])) {
                 $cfg | Add-Member -NotePropertyName lang -NotePropertyValue 'th' -Force
+            }
+            if (-not ($cfg.PSObject.Properties['trayHint'])) {
+                $cfg | Add-Member -NotePropertyName trayHint -NotePropertyValue $false -Force
             }
         }
         return $cfg
@@ -321,16 +357,15 @@ function Get-SafeIpSnapshot {
     param($Snapshot)
     if (-not $Snapshot) { return $null }
     $snap = ConvertTo-Hashtable $Snapshot
-    $dhcp = $true
-    if ($snap.ContainsKey('dhcp')) { $dhcp = [bool]$snap['dhcp'] }
     $ip = [string]$snap['ip']
     $prefix = 0
     if ($snap['prefix']) { $prefix = [int]$snap['prefix'] }
-    $dns = @($snap['dns'] | Where-Object { $_ })
-    if ($ip -like '192.168.137.*') { $ip = ''; $prefix = 0; $dhcp = $true }
-    if ((-not $dhcp) -and ((-not $ip) -or ($prefix -lt 1) -or ($prefix -gt 32))) { $ip = ''; $prefix = 0; $dhcp = $true }
-    if ($ip) { $dhcp = $false }
-    return @{ dhcp = $dhcp; ip = $ip; prefix = $prefix; dns = $dns }
+    $dhcp = $true
+    if ($snap.ContainsKey('dhcp')) { $dhcp = [bool]$snap['dhcp'] } elseif ($ip) { $dhcp = $false }   # config เก่าไม่มี key dhcp
+    # ค่าที่ ICS ตั้งเอง หรือ static ที่ไม่มี prefix = คืนค่าไม่ได้ → ถือว่าเดิมเป็น DHCP
+    if (($ip -like '192.168.137.*') -or ((-not $dhcp) -and (($prefix -lt 1) -or ($prefix -gt 32)))) { $ip = '' }
+    if (-not $ip) { $dhcp = $true; $prefix = 0 }
+    return @{ dhcp = $dhcp; ip = $ip; prefix = $prefix; dns = @($snap['dns'] | Where-Object { $_ }) }
 }
 
 # รวม backup ใหม่กับของเดิม: เก็บค่าเดิมไว้ก่อน (ค่าที่จับได้ใหม่ตอนแชร์อยู่อาจเป็นค่าของ ICS เอง)
@@ -338,11 +373,10 @@ function Merge-IpBackup {
     param($Existing, [string[]]$AdapterNames, $Fresh)
     $out = ConvertTo-Hashtable $Existing
     if ($null -eq $out) { $out = @{} }
-    $freshMap = ConvertTo-Hashtable $Fresh
     foreach ($n in ($AdapterNames | Where-Object { $_ })) {
         $old = Get-SafeIpSnapshot $out[$n]
         if ($old) { $out[$n] = $old; continue }
-        $new = Get-SafeIpSnapshot $freshMap[$n]
+        $new = Get-SafeIpSnapshot $Fresh[$n]
         if ($new) { $out[$n] = $new }
     }
     return $out
@@ -524,8 +558,8 @@ function Invoke-DisableAllSharing {
 
 # คืนค่า IP เดิมของการ์ดปลายทางหลังหยุดแชร์ (จาก ipBackup ที่จำไว้ หรือ heuristic)
 function Restore-PrivateAdapterIp {
-    param([string[]]$AdapterNames)
-    $cfg = Read-Config
+    param([string[]]$AdapterNames, $Config)
+    $cfg = if ($PSBoundParameters.ContainsKey('Config')) { $Config } else { Read-Config }
     foreach ($n in ($AdapterNames | Where-Object { $_ })) {
         $snap = $null
         if ($cfg -and $cfg.ipBackup) { $snap = Get-SafeIpSnapshot $cfg.ipBackup.$n }
@@ -575,27 +609,19 @@ function Invoke-StopSharingAndRestore {
         if ($state[$k].Enabled -and ($state[$k].Type -eq 1)) { $privNow += $k }
     }
     $null = Invoke-DisableAllSharing
-    $targets = @($privNow)
     $cfg = Read-Config
+    $targets = @($privNow)
     if ($cfg) { $targets = @($targets + @($cfg.private) | Where-Object { $_ } | Select-Object -Unique) }
-    Restore-PrivateAdapterIp -AdapterNames $targets
-    # การ์ดที่กลับมารับ DHCP แล้ว ไม่ต้องเก็บค่า IP เดิมไว้ใช้ซ้ำ (กันคืนค่าผิดในรอบถัดไป)
-    if ($cfg -and $cfg.ipBackup) {
-        $keep = ConvertTo-Hashtable $cfg.ipBackup
-        $changed = $false
-        foreach ($n in $targets) {
-            if (-not $keep.ContainsKey($n)) { continue }
-            $ifi = Get-NetIPInterface -InterfaceAlias $n -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($ifi -and ($ifi.Dhcp -eq 'Enabled')) { $keep.Remove($n); $changed = $true }
-        }
-        if ($changed) {
-            try {
-                Save-Config -PublicAdapter ([string]$cfg.public) -PrivateAdapters @($cfg.private) -AutoStart ([bool]$cfg.autoStart) -Lang ([string]$cfg.lang) -IpBackup $keep
-            } catch {
-                Write-Log ("ล้างค่า IP เดิมใน config ไม่สำเร็จ: " + $_.Exception.Message) 'WARN'
-            }
-        }
+    Restore-PrivateAdapterIp -AdapterNames $targets -Config $cfg
+    # คืน ipBackup ที่ล้างรายการซึ่งกลับมาใช้ DHCP แล้ว (ให้ผู้เรียกบันทึก config ครั้งเดียว)
+    if (-not $cfg -or -not $cfg.ipBackup) { return $null }
+    $keep = ConvertTo-Hashtable $cfg.ipBackup
+    foreach ($n in $targets) {
+        if (-not $keep.ContainsKey($n)) { continue }
+        $ifi = Get-NetIPInterface -InterfaceAlias $n -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($ifi -and ($ifi.Dhcp -eq 'Enabled')) { $keep.Remove($n) }
     }
+    return $keep
 }
 
 # ------------------------------------------------------------------ scheduled task (auto-start after reboot)
@@ -741,6 +767,21 @@ function Start-ConfigTest {
         $ok = $ok -and $okMerge
         Write-Host ($(if ($okMerge) { 'PASS' } else { 'FAIL' }) + '  merge keeps the earlier good backup')
 
+        # ค่า trayHint ต้องคงอยู่เมื่อ Save-Config ไม่ได้ระบุมา
+        Save-Config -PublicAdapter 'x' -PrivateAdapters @() -AutoStart $false -TrayHint $true
+        $cfgHint = Read-Config
+        Save-Config -PublicAdapter 'x' -PrivateAdapters @() -AutoStart $false
+        $cfgHint2 = Read-Config
+        $okHint = ([bool]$cfgHint.trayHint -eq $true) -and ([bool]$cfgHint2.trayHint -eq $true)
+        $ok = $ok -and $okHint
+        Write-Host ($(if ($okHint) { 'PASS' } else { 'FAIL' }) + '  trayHint survives a later save')
+
+        # config เก่าที่ไม่มี key dhcp แต่มี static IP ต้องคืนค่าแบบ static ได้
+        $safeOld = Get-SafeIpSnapshot @{ ip = '10.0.0.9'; prefix = 24; dns = @() }
+        $okOld = ([bool]$safeOld.dhcp -eq $false) -and ($safeOld.ip -eq '10.0.0.9') -and ($safeOld.prefix -eq 24)
+        $ok = $ok -and $okOld
+        Write-Host ($(if ($okOld) { 'PASS' } else { 'FAIL' }) + '  old config without dhcp key keeps its static IP')
+
         Write-Host ($(if ($ok) { 'RESULT: PASS' } else { 'RESULT: FAIL' }))
         return $ok
     } finally {
@@ -861,6 +902,9 @@ function Show-Gui {
             try { Write-Log ("เกิดข้อผิดพลาดในหน้าจอ: " + $args.Exception.Message) 'ERROR' } catch { }
         })
     } catch { }
+    # event ให้ตัวที่เปิดซ้อนสั่ง "เปิดหน้าต่าง" กับตัวที่รันอยู่ได้
+    try { $script:ShowEvent = New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::AutoReset, $script:ShowEventName) }
+    catch { $script:ShowEvent = $null }
 
     $script:Form = New-Object System.Windows.Forms.Form
     $script:Form.Size            = New-Object System.Drawing.Size(880, 700)
@@ -873,6 +917,9 @@ function Show-Gui {
     # --- state
     $script:SelPublic    = $null
     $script:SelPrivate   = New-Object 'System.Collections.Generic.List[string]'
+    # ตั้งต้นด้วยปลายทางที่บันทึกไว้ (Refresh-Grid จะกรองให้เหลือเฉพาะการ์ดที่มีจริง)
+    $initCfg = Read-Config
+    if ($initCfg) { foreach ($p in @($initCfg.private)) { if ($p -and -not $script:SelPrivate.Contains([string]$p)) { $script:SelPrivate.Add([string]$p) } } }
     $script:AdapterRows  = @{}
     $script:ReallyExit   = $false
     $script:HideHintShown = $false
@@ -995,6 +1042,38 @@ function Show-Gui {
         param([string]$Message)
         return ([System.Windows.Forms.MessageBox]::Show($script:Form, $Message, 'ยืนยัน', 'YesNo', 'Question') -eq 'Yes')
     }
+    # ถามก่อนลบ Scheduled Task — ใช้ร่วมกันทั้งปุ่มหยุดในหน้าต่างและที่ tray (tray ไม่มีหน้าต่างแม่)
+    function Ask-RemoveAutoTask {
+        param([switch]$NoOwner)
+        $msg = L 'msgRemoveAutoAsk'
+        if ($NoOwner) { return ([System.Windows.Forms.MessageBox]::Show($msg, 'ยืนยัน', 'YesNo', 'Question') -eq 'Yes') }
+        return (Show-Confirm $msg)
+    }
+    # บันทึกสถานะ "หยุดแล้ว" ครั้งเดียว: ipBackup ที่ล้างแล้ว + autoStart/task ตามที่ผู้ใช้เลือก
+    function Save-StoppedState {
+        param($IpBackup, [bool]$KeepAuto = $false)
+        try {
+            $cfg = Read-Config
+            if ($KeepAuto) {
+                if ($cfg) { Save-Config -PublicAdapter $cfg.public -PrivateAdapters @($cfg.private) -AutoStart $true -IpBackup $IpBackup }
+                Write-Log ("เก็บโหมดอัตโนมัติไว้ตามที่ผู้ใช้เลือก — Scheduled Task '{0}' ยังอยู่ (หลังรีสตาร์ทจะแชร์เองอีก)" -f $script:TaskName)
+                return
+            }
+            if ($cfg) { Save-Config -PublicAdapter $cfg.public -PrivateAdapters @($cfg.private) -AutoStart $false -IpBackup $IpBackup }
+            Write-Log 'ปิดการแชร์อัตโนมัติหลังรีสตาร์ทแล้ว (autoStart = false)'
+            # ลบ task โดยไม่ต้องเช็คซ้ำ (การเช็คซ้ำทำให้บางครั้งข้ามการลบไปเงียบ ๆ)
+            try {
+                Unregister-AutoTask
+            } catch {
+                if (Test-AutoTask) { throw }
+                Write-Log ("ไม่มี Scheduled Task '{0}' ที่ต้องลบ" -f $script:TaskName)
+                return
+            }
+            Write-Log ("ลบ Scheduled Task '{0}' แล้ว — เมื่อหยุดแชร์แล้วไม่ต้องมีตัวเปิดอัตโนมัติ" -f $script:TaskName) 'OK'
+        } catch {
+            Write-Log ("บันทึกสถานะหลังหยุดไม่ครบ: " + $_.Exception.Message) 'ERROR'
+        }
+    }
     function Set-Busy {
         param([bool]$Busy)
         $script:AllButtons | ForEach-Object { $_.Enabled = -not $Busy }
@@ -1083,21 +1162,14 @@ function Show-Gui {
 
         if (-not $script:SelPublic) {
             # ใช้ต้นทางที่บันทึกไว้ก่อน (ถ้ามีเน็ตจริง) แล้วจึงเลือกการ์ดแรกที่มีเน็ต
-            $candidate = $null
             $savedCfg = Read-Config
-            if ($savedCfg -and $savedCfg.public) {
-                $candidate = $rows | Where-Object { $_.Name -eq [string]$savedCfg.public -and $_.HasInternet } | Select-Object -First 1
-            }
-            $fromSaved = $null -ne $candidate
+            $saved = if ($savedCfg) { [string]$savedCfg.public } else { '' }
+            $candidate = $rows | Where-Object { $_.HasInternet -and $saved -and ($_.Name -eq $saved) } | Select-Object -First 1
             if (-not $candidate) { $candidate = $rows | Where-Object { $_.HasInternet } | Select-Object -First 1 }
             if ($candidate) {
                 $script:SelPublic = $candidate.Name
                 Update-RoleColumn
-                if ($fromSaved) {
-                    Write-Log ("เลือก '{0}' เป็นต้นทางตามที่บันทึกไว้ (กด 'เลือกเป็นต้นทาง' เพื่อเปลี่ยนได้)" -f $candidate.Name)
-                } else {
-                    Write-Log ("แนะนำ: เลือก '{0}' เป็นต้นทางให้อัตโนมัติ (กด 'เลือกเป็นต้นทาง' เพื่อเปลี่ยนได้)" -f $candidate.Name)
-                }
+                Write-Log ("เลือก '{0}' เป็นต้นทาง (กด 'เลือกเป็นต้นทาง' เพื่อเปลี่ยนได้)" -f $candidate.Name)
             }
         }
         Update-StatusLine
@@ -1168,6 +1240,7 @@ function Show-Gui {
     $watcher.Add_Tick({
         try {
             if ($script:WatcherBusy) { return }
+            if ($script:ShowEvent -and $script:ShowEvent.WaitOne(0)) { Open-MainWindow }
             Update-TrayState
             if (-not (Test-Elevated)) { return }
             $cfg = Read-Config
@@ -1281,11 +1354,18 @@ function Show-Gui {
             if ($script:SelPrivate.Count -eq 0) { Show-Info (L 'msgNoTarget') 'Warning'; return }
 
             $rows = Get-AdapterInventory
+            $fixedIp = @()
             foreach ($n in $script:SelPrivate) {
                 $r = $rows | Where-Object { $_.Name -eq $n } | Select-Object -First 1
-                if ($r -and $r.Status -eq 'Up' -and $r.IP -and ($r.IP -notlike '192.168.137.*')) {
-                    Write-Log ("หมายเหตุ: ICS จะเปลี่ยน IP ของ '" + $n + "' เป็น 192.168.137.1 (เดิม " + $r.IP + ") อุปกรณ์ที่ต่อกับการ์ดนี้ควรตั้งรับ IP อัตโนมัติ (DHCP)") 'WARN'
+                if ($r -and $r.Status -eq 'Up' -and $r.IP -and ($r.IP -notlike '192.168.137.*')) { $fixedIp += ($n + ' (' + $r.IP + ')') }
+            }
+            if ($fixedIp.Count -gt 0) {
+                # เตือนก่อน ICS จะเปลี่ยน IP ตายตัวของผู้ใช้ (คืนค่าได้เมื่อมีข้อมูลสำรองเท่านั้น)
+                if (-not (Show-Confirm ((L 'msgStaticTarget') -f ($fixedIp -join ', ')))) {
+                    Write-Log 'ผู้ใช้ยกเลิกการเริ่มแชร์ (การ์ดปลายทางมี IP ตายตัว)' 'WARN'
+                    return
                 }
+                Write-Log ("การ์ดปลายทางมี IP ตายตัว: " + ($fixedIp -join ', ') + " — ICS จะเปลี่ยนเป็น 192.168.137.1 และคืนค่าเดิมเมื่อหยุด") 'WARN'
             }
 
             Write-Log 'กำลังเปิดการแชร์อินเตอร์เน็ต...'
@@ -1309,22 +1389,20 @@ function Show-Gui {
 
     $btnStop.Add_Click({
         if (-not (Show-Confirm (L 'msgStopConfirm'))) { return }
+        $keepAuto = $false
+        try { if (Test-AutoTask) { $keepAuto = -not (Ask-RemoveAutoTask) } } catch { }
+        $clean = $null
         try {
             Set-Busy $true
-            Invoke-StopSharingAndRestore
+            $clean = Invoke-StopSharingAndRestore
             Write-Log 'หยุดการแชร์ทั้งหมดแล้ว (คืนค่า IP เดิมให้การ์ดปลายทาง)'
         } catch {
             Write-Log ("เกิดข้อผิดพลาด: " + $_.Exception.Message) 'ERROR'
             Show-Info ((L 'stopFailTitle') + "`n" + $_.Exception.Message) 'Error'
         } finally {
             # ปิด autoStart เสมอ แม้ขั้นตอนหยุดแชร์จะ error — ไม่ให้ Scheduled Task เปิดแชร์กลับหลังรีสตาร์ท
-            try {
-                $cfg = Read-Config
-                if ($cfg) { Save-Config -PublicAdapter $cfg.public -PrivateAdapters $cfg.private -AutoStart $false }
-                Write-Log 'ปิดการแชร์อัตโนมัติหลังรีสตาร์ทแล้ว (autoStart = false)'
-            } catch {
-                Write-Log ("ปิด autoStart ใน config ไม่สำเร็จ: " + $_.Exception.Message) 'ERROR'
-            }
+            # (ยกเว้นผู้ใช้เลือกเก็บโหมดอัตโนมัติไว้)
+            Save-StoppedState -IpBackup $clean -KeepAuto $keepAuto
             Set-Busy $false
             Refresh-Grid
         }
@@ -1426,18 +1504,19 @@ function Show-Gui {
     })
 
     $miStop.Add_Click({
+        # ถามยืนยันเหมือนปุ่มในหน้าจอ (หน้าต่างซ่อนอยู่ จึงเป็นกล่องรายงานที่ไม่มีเจ้าของ)
+        if ([System.Windows.Forms.MessageBox]::Show((L 'msgStopConfirm'), 'ยืนยัน', 'YesNo', 'Question') -ne 'Yes') { return }
+        $keepAuto = $false
+        try { if (Test-AutoTask) { $keepAuto = -not (Ask-RemoveAutoTask -NoOwner) } } catch { }
+        $clean = $null
         try {
             $script:WatcherBusy = $true
-            Invoke-StopSharingAndRestore
+            $clean = Invoke-StopSharingAndRestore
             Show-Balloon (L 'trayStop') (L 'trayOff')
         } catch {
             Show-Balloon (L 'stopFailTitle') $_.Exception.Message
         } finally {
-            # ปิด autoStart เสมอ (เหมือนปุ่มหยุดในหน้าจอ)
-            try {
-                $cfg = Read-Config
-                if ($cfg) { Save-Config -PublicAdapter $cfg.public -PrivateAdapters $cfg.private -AutoStart $false }
-            } catch { }
+            Save-StoppedState -IpBackup $clean -KeepAuto $keepAuto
             $script:WatcherBusy = $false
             Update-TrayState
         }
@@ -1468,7 +1547,18 @@ function Show-Gui {
 
     Apply-Language
     if (-not $TrayOnly) { Write-Log 'ยินดีต้อนรับ — กดปุ่ม "รีเฟรช / ตรวจอินเตอร์เน็ต" เพื่อเริ่มต้น' }
-    else { Write-Log 'เริ่มโหมด tray — เฝ้าระวังและกู้คืนการแชร์อัตโนมัติ' }
+    else {
+        Write-Log 'เริ่มโหมด tray — เฝ้าระวังและกู้คืนการแชร์อัตโนมัติ'
+        # บอกครั้งเดียวว่าไอคอนอยู่ที่ไหน (Windows 11 ซ่อนไอคอนใหม่ไว้ในช่องซ่อนไอคอน)
+        $hintCfg = Read-Config
+        if (-not ($hintCfg -and $hintCfg.trayHint)) {
+            Show-Balloon (L 'balloonHintTitle') (L 'balloonHint')
+            try {
+                if ($hintCfg) { Save-Config -PublicAdapter ([string]$hintCfg.public) -PrivateAdapters @($hintCfg.private) -AutoStart ([bool]$hintCfg.autoStart) -Lang ([string]$hintCfg.lang) -IpBackup $hintCfg.ipBackup -TrayHint $true }
+                else { Save-Config -PublicAdapter '' -PrivateAdapters @() -AutoStart $false -TrayHint $true }
+            } catch { Write-Log ("บันทึกค่า trayHint ไม่สำเร็จ: " + $_.Exception.Message) 'WARN' }
+        }
+    }
 
     [void][System.Windows.Forms.Application]::Run($script:Form)
 
@@ -1516,6 +1606,18 @@ if (-not (Test-Elevated)) {
         } catch { }
         exit 1
     }
+}
+
+# --- กันเปิดซ้อน: ถ้ามีตัวหนึ่งรันอยู่แล้ว ให้บอกแล้วจบ (สองตัวจะแย่งกันเปิด/ปิด ICS)
+$script:InstanceMutex = Enter-SingleInstance -SignalExisting
+if (-not $script:InstanceMutex) {
+    if (-not $Tray) {
+        try {
+            Add-Type -AssemblyName System.Windows.Forms
+            [void][System.Windows.Forms.MessageBox]::Show((L 'msgSingleInstance'), 'Share My Internet', 'OK', 'Information')
+        } catch { }
+    }
+    exit 0
 }
 
 try {

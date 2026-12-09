@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.2 — 2026-12-09
+
+- **New: one instance only.** A second launch (window or `-Tray`) now exits and brings the running window forward. Before, two copies could run, and each ran its own 10-second watcher, so they could fight over ICS.
+- **New: the saved target adapters are selected at startup**, not only the source adapter.
+- **New: the window also writes `apply.log`.** Before, only tray and headless modes wrote the file, so a problem seen in the window left no record.
+- **New: Stop asks about the logon task.** Stopping sharing now asks first (window button and tray item). Yes deletes `ShareMyInternet-AutoApply` and sets `autoStart = false`; No keeps the task and `autoStart = true`, so sharing comes back after a reboot. Before, Stop deleted the task with no question.
+- **New: the tray Stop item asks for confirmation**, like the button in the window.
+- **New: a fixed IP on a target adapter needs your OK.** Start asks before ICS replaces a fixed address; the address is still restored on Stop when a backup exists.
+- **New: the first tray start shows one tip** about the Windows 11 hidden-icons pane (flag `trayHint` in `config.json`).
+- Code: one `config.json` write per Stop (was two), shorter IP-snapshot and merge helpers, and `Restore-PrivateAdapterIp` reuses the config it is given instead of reading the file again.
+- `-TestConfig` now also checks the `trayHint` flag and old configs without a `dhcp` key.
+
 ## 1.0.1 — 2026-12-09
 
 - **Fix: DHCP restore could be lost.** When sharing was started again while ICS already owned the target adapter, the program saved `192.168.137.1` (the address ICS sets itself) as the "original" address. Stopping sharing then pinned that address as a permanent static IP. `Capture-IpBackup` now merges with the earlier backup and `Get-SafeIpSnapshot` rejects ICS-owned and unusable values (treated as DHCP).
